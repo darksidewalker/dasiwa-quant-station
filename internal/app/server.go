@@ -33,6 +33,7 @@ type Server struct {
 	version   string // SHA-256 prefix of the running binary
 	http      *http.Server
 	jobs      *JobStore
+	queue     *WorkQueue
 }
 
 func NewServer() (*Server, error) {
@@ -61,6 +62,7 @@ func NewServer() (*Server, error) {
 		modelsDir: models,
 		python:    py,
 		jobs:      NewJobStore(),
+		queue:     &WorkQueue{},
 	}
 
 	s.version = computeBinaryHash()
@@ -85,10 +87,17 @@ func NewServer() (*Server, error) {
 	mux.HandleFunc("POST /api/h3/adapter-convert", s.handleH3AdapterConvert)
 	mux.HandleFunc("POST /api/h3/diffusers-lora", s.handleH3DiffusersLora)
 	mux.HandleFunc("POST /api/moss/convert-lora", s.handleMossLoraConvert)
+	mux.HandleFunc("POST /api/queue", s.handleQueueEnqueue)
+	mux.HandleFunc("GET /api/queue", s.handleQueueList)
+	mux.HandleFunc("POST /api/queue/run", s.handleQueueRun)
+	mux.HandleFunc("POST /api/queue/stop", s.handleQueueStop)
+	mux.HandleFunc("POST /api/queue/clear", s.handleQueueClear)
+	mux.HandleFunc("DELETE /api/queue/items/{id}", s.handleQueueDelete)
 	mux.HandleFunc("POST /api/lora/normalize", s.handleLoraNormalize)
 	mux.HandleFunc("POST /api/update", s.handleUpdate)
 	mux.HandleFunc("POST /api/memory/clean", s.handleMemoryClean)
 	mux.HandleFunc("GET /api/jobs/{id}/events", s.handleJobEvents)
+	mux.HandleFunc("GET /api/jobs/{id}/log", s.handleJobLog)
 	mux.HandleFunc("POST /api/jobs/{id}/stop", s.handleJobStop)
 	mux.HandleFunc("GET /api/jobs/{id}/summary", s.handleJobSummary)
 	mux.HandleFunc("GET /api/watermark", s.handleWatermarkStatus)
@@ -1824,6 +1833,15 @@ func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleJobLog(w http.ResponseWriter, r *http.Request) {
+	job := s.jobs.Get(r.PathValue("id"))
+	if job == nil {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	writeJSON(w, map[string]any{"id": job.ID, "status": job.getStatus(), "events": job.events()})
+}
+
 func (s *Server) handleJobStop(w http.ResponseWriter, r *http.Request) {
 	job := s.jobs.Get(r.PathValue("id"))
 	if job == nil {
@@ -1934,9 +1952,10 @@ func newID() string {
 }
 
 type Event struct {
-	Type   string `json:"type"`
-	Text   string `json:"text,omitempty"`
-	Status string `json:"status,omitempty"`
+	Type   string         `json:"type"`
+	Text   string         `json:"text,omitempty"`
+	Status string         `json:"status,omitempty"`
+	Data   map[string]any `json:"data,omitempty"`
 }
 
 type Job struct {
@@ -1946,14 +1965,32 @@ type Job struct {
 	cancel    context.CancelFunc
 	mu        sync.Mutex
 	Status    string
+	log       []Event // retained for the queue report (/api/jobs/{id}/log)
 }
 
 func (j *Job) Emit(ev Event) {
+	j.mu.Lock()
+	if len(j.log) < 4000 {
+		j.log = append(j.log, ev)
+	}
+	j.mu.Unlock()
 	select {
 	case j.Events <- ev:
 	default:
 		log.Printf("job %s event buffer full, dropping event", j.ID)
 	}
+}
+
+func (j *Job) getStatus() string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.Status
+}
+
+func (j *Job) events() []Event {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return append([]Event(nil), j.log...)
 }
 
 func (j *Job) setStatus(status string) {

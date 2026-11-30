@@ -101,13 +101,15 @@
 
       <section class="panel hidden" id="norm-side-panel">
         <h2>Normalize LoRA</h2>
-        <button id="norm-pick-lora" class="picker-button" type="button" title="Adapter to standardize: LoRA, direct or factorized LoKr, or .diff patches, in any trainer naming (kohya, PEFT named adapters, base_model.model, diffusion_model)"><span>Adapter to normalize</span><strong id="norm-lora-label">Pick…</strong></button>
+        <button id="norm-pick-lora" class="picker-button" type="button" title="Adapters to standardize: LoRA, direct or factorized LoKr, or .diff patches, in any trainer naming (kohya, PEFT named adapters, base_model.model, diffusion_model). The picker supports multi-select; every listed adapter is processed in order."><span>Add adapters…</span><strong id="norm-lora-label">Pick…</strong></button>
+        <div id="norm-list" class="norm-list"></div>
         <div class="merge-option-fields">
           <label class="field compact" id="norm-energy-label"><span title="0 = lossless only (key canonicalization, alpha folding, factorized LoKr materialization). 0.5..1 = optional SVD path: LoKr converted to LoRA (all arches), fused MOSS delta re-ranked instead of exact stacking. Lossy and reported.">SVD energy (0 = exact)</span><input id="norm-energy" type="number" min="0" max="1" step="0.001" value="0" title="0 keeps everything lossless; 0.5..1 enables the reported SVD re-rank / LoKr-to-LoRA path"></label>
           <label class="field compact" id="norm-max-rank-label"><span title="0 means no explicit rank cap on the optional SVD path">Max rank</span><input id="norm-max-rank" type="number" min="0" step="1" value="0" title="Rank cap for the optional SVD path; 0 = no cap"></label>
           <label class="field compact" id="norm-diff-energy-label"><span title="0 keeps .diff patches as diff patches. 0.5..1 converts each diff patch to a LoRA by SVD (lossy, reported). Not available for MOSS, which has no diff-patch sources.">Diff → LoRA energy</span><input id="norm-diff-energy" type="number" min="0" max="1" step="0.001" value="0" title="0 keeps .diff patches; 0.5..1 converts them to LoRA factors"></label>
         </div>
         <p class="hint" id="norm-mode-note">Architecture is auto-detected from the adapter when the Architecture field is left unset.</p>
+        <div id="norm-results" class="norm-results" hidden></div>
       </section>
 
       <section class="panel mm-side-panel hidden" id="mm-side-panel">
@@ -232,9 +234,11 @@
         <div class="run-actions">
           <div class="run-primary">
             <button id="start" class="primary" type="button" title="Start quantization for all selected formats">Start Batch</button>
-            <button id="stop" class="danger" type="button" disabled title="Cancel the current job">Stop</button>
+            <button id="queue-add" class="secondary" type="button" title="Add the current mode and settings to the queue instead of running now">+ Queue</button>
+            <button id="stop" class="danger" type="button" disabled title="Cancel the current job or queued run">Stop</button>
           </div>
           <div class="run-utilities">
+            <button id="queue-open" class="secondary" type="button" title="Open the task queue: add jobs from any mode, run them one after another, and review a per-item report">Queue (<span id="queue-count">0</span>)</button>
             <button id="clean-memory" class="secondary" type="button" title="Free system RAM and GPU VRAM caches">Clean RAM / VRAM</button>
             <button id="update-app" class="secondary" type="button" title="Update dependencies, rebuild, and restart the app">Update & Restart</button>
             <button id="quit-btn" class="secondary danger" type="button" title="Shut down server and close this tab">Quit</button>
@@ -437,6 +441,26 @@
       <button id="browser-clear-search" class="icon" type="button" title="Clear search">x</button>
     </div>
     <div id="browser-list" class="browser-list"></div>
+  </dialog>
+
+  <dialog id="queue-dialog">
+    <div class="browser-header">
+      <h2 id="queue-title">Queue</h2>
+      <span id="queue-status" class="browser-meta"></span>
+      <button id="queue-close" class="icon" type="button" title="Close the queue">x</button>
+    </div>
+    <div class="run-actions">
+      <div class="run-primary">
+        <button id="queue-run" class="primary" type="button" title="Run all pending queue items one after another">Run Queue</button>
+        <button id="queue-stop" class="danger" type="button" title="Stop the running queue item; remaining items stay pending">Stop Queue</button>
+      </div>
+      <div class="run-utilities">
+        <button id="queue-clear" class="secondary" type="button" title="Remove all finished, failed and stopped items from the list">Clear Finished</button>
+      </div>
+    </div>
+    <p class="muted-note">Queue items capture the exact settings at the moment you pressed “+ Queue”. Items run in list order; a failed item does not stop the queue. Click an item for its full log and outputs.</p>
+    <div id="queue-list" class="queue-list"></div>
+    <pre id="queue-detail" class="queue-detail" hidden></pre>
   </dialog>
 
   <script src="/ui_helpers.js"></script>

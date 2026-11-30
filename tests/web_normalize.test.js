@@ -20,7 +20,7 @@ function context(overrides = {}) {
   const elements = {};
   const $ = id => elements[id] ||= {value: '', checked: false, textContent: '', style: {}, classList: {toggle() {}, remove() {}}};
   const c = {$, elements, setPathLabel() {}, saveSettings() {}, attachEvents() {},
-    state: {architecture: '', workflowMode: 'normalize', normLoraPath: '/loras/My.safetensors', loras: [], formats: new Set()}};
+    state: {architecture: '', workflowMode: 'normalize', normLoras: [{path: '/loras/My.safetensors'}], loras: [], formats: new Set()}};
   Object.assign(c.state, overrides.state || {});
   c.log = text => { c.logged = (c.logged || '') + text; };
   return c;
@@ -45,13 +45,14 @@ test('normalize mode is registered with panel controls and visible control set',
 
 test('generic architectures post to /api/lora/normalize with auto-detect and lossless defaults', async () => {
   const c = context();
+  c.state.normLoras = [{path: '/loras/My.safetensors'}, {path: '/loras/Other.safetensors'}];
   const call = await start(c);
   assert.equal(call.url, '/api/lora/normalize');
-  assert.equal(call.body.input_path, '/loras/My.safetensors');
+  assert.deepEqual(call.body.input_paths, ['/loras/My.safetensors', '/loras/Other.safetensors']);
+  assert.ok(!('output_name' in call.body), 'multi-input derives one output name per item server-side');
   assert.equal(call.body.architecture, '', 'unset architecture means auto-detect');
   assert.equal(call.body.diff_to_lora_energy, 0, '0 keeps .diff patches');
   assert.equal(call.body.lokr_to_lora_energy, 0, '0 keeps LoKr lossless');
-  assert.equal(call.body.output_name, 'My_normalized.safetensors');
 });
 
 test('MOSS Image routes to the fused converter with svd fields, no diff energy', async () => {
@@ -66,7 +67,7 @@ test('MOSS Image routes to the fused converter with svd fields, no diff energy',
   assert.ok(!('architecture' in call.body));
 });
 
-test('display name overrides the derived output name', async () => {
+test('single input plus display name sets an explicit output name', async () => {
   const c = context();
   c.elements['model-name'] = {value: 'Mixed Pack'};
   const call = await start(c);
@@ -74,10 +75,10 @@ test('display name overrides the derived output name', async () => {
 });
 
 test('normalize refuses to start without an adapter and rejects out-of-range energies', async () => {
-  const c = context({state: {normLoraPath: ''}});
+  const c = context({state: {normLoras: []}});
   const call = await start(c);
   assert.equal(call, undefined);
-  assert.match(c.logged, /Select the adapter to normalize/);
+  assert.match(c.logged, /Select at least one adapter to normalize/);
   const c2 = context();
   c2.elements['norm-energy'] = {value: '0.2'};
   assert.equal(await start(c2), undefined);

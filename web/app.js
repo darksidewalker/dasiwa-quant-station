@@ -32,7 +32,7 @@ const state = {
   h3TargetPath: "",
   h3AdapterPath: "",
   h3CurvePath: "",
-  normLoraPath: "",
+  normLoras: [],
   extractMergedPath: "",
   extractPrunedPath: "",
   extractBlocks: [],
@@ -123,7 +123,7 @@ function currentSettings() {
       blendMode: $("mm-blend-mode").value,
     },
     normalize: {
-      loraPath: state.normLoraPath,
+      paths: (state.normLoras || []).map((entry) => entry.path),
       energy: $("norm-energy").value,
       maxRank: $("norm-max-rank").value,
       diffEnergy: $("norm-diff-energy").value,
@@ -204,11 +204,12 @@ function loadSettings() {
   $("quant-verbose").value = s.quant?.verboseLevel || "";
   ["reference", "target", "adapter", "curve"].forEach((role) => setPathLabel(`h3-${role}-label`, state[{reference:"h3ReferencePath",target:"h3TargetPath",adapter:"h3AdapterPath",curve:"h3CurvePath"}[role]], "Pick…"));
   const normalize = s.normalize || {};
-  state.normLoraPath = normalize.loraPath || "";
+  const normPaths = normalize.paths || (normalize.loraPath ? [normalize.loraPath] : []);
+  state.normLoras = normPaths.filter(Boolean).map((path) => ({path}));
   $("norm-energy").value = normalize.energy ?? 0;
   $("norm-max-rank").value = normalize.maxRank ?? 0;
   $("norm-diff-energy").value = normalize.diffEnergy ?? 0;
-  setPathLabel("norm-lora-label", state.normLoraPath, "Pick…");
+  if (typeof renderNormList === "function") renderNormList();
   const lora = s.lora || {};
   $("lora-global-strength").value = lora.globalStrength ?? s.loraGlobalStrength ?? 1;
   $("lora-merge-device").value = lora.mergeDevice || s.loraMergeDevice || "auto";
@@ -384,7 +385,58 @@ function stopPolling() {
 }
 // --- /Job status polling -------------------------------------------------------
 
+// "Add to Queue" reuses every mode's own validation and payload builder: while
+// queueCapture is set, the first workflow POST is redirected into the server-side
+// queue instead of starting a job, and the caller unwinds via a queued sentinel.
+const ROUTE_MODE = Object.freeze({
+  "/api/quantize": "quantize",
+  "/api/lora/merge": "lora-merge",
+  "/api/lora/compose": "lora-compose",
+  "/api/lora/extract": "lora-extract",
+  "/api/lora/normalize": "lora-normalize",
+  "/api/moss/convert-lora": "moss-lora-convert",
+  "/api/model-merge": "model-merge",
+  "/api/h3/prune": "h3-prune",
+  "/api/h3/adapter-convert": "h3-adapter-convert",
+  "/api/h3/diffusers-lora": "h3-diffusers-lora",
+});
+
+function baseName(path) {
+  return String(path || "").split("/").filter(Boolean).pop() || String(path || "");
+}
+
+function queueLabel(mode, body) {
+  switch (mode) {
+    case "quantize": return `Quantize ${body.model_name} (${(body.formats || []).join(", ")})`;
+    case "lora-merge": return `Bake ${body.loras.length} adapter(s) → ${body.model_name}`;
+    case "lora-compose": return `Compose ${body.loras.length} adapters → ${body.model_name}`;
+    case "lora-extract": return `Extract (${body.recipe}) ${baseName(body.base_path)} → ${body.model_name}`;
+    case "lora-normalize": return `Normalize ${(body.input_paths || [body.input_path]).length} adapter(s)`;
+    case "moss-lora-convert": return `MOSS→fused ${(body.input_paths || [body.input_path]).length} adapter(s)`;
+    case "model-merge": return `Model merge → ${body.model_name}`;
+    case "h3-prune": return `H3 prune → ${body.model_name}`;
+    case "h3-adapter-convert": return `H3 adapter convert → ${body.model_name}`;
+    case "h3-diffusers-lora": return `Diffusers→H3 ${baseName(body.adapter_path)}`;
+    default: return mode;
+  }
+}
+
 async function api(path, opts = {}) {
+  if (state.queueCapture && opts.method === "POST" && ROUTE_MODE[path]) {
+    const mode = ROUTE_MODE[path];
+    const payload = opts.body;
+    const label = queueLabel(mode, JSON.parse(payload));
+    await fetch("/api/queue", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({mode, label, payload: JSON.parse(payload)}),
+    });
+    state.queueCapture = false;
+    state.queueCaptured = {mode, label};
+    const err = new Error(`queued: ${label}`);
+    err.queued = true;
+    throw err;
+  }
   const res = await fetch(path, opts);
   if (!res.ok) {
     let msg = res.statusText;
@@ -521,6 +573,10 @@ async function init() {
       tryReconnectEvents();
     }
   });
+
+  // A queue can keep running server-side across page reloads; restore its count
+  // and re-attach the live stream if an item is currently running.
+  refreshQueueCount();
 }
 
 async function pingServer() {
@@ -1014,6 +1070,7 @@ async function startModelMerge() {
     state.jobId = data.job_id;
     attachEvents(data.job_id);
   } catch (err) {
+    if (err && err.queued) return;
     log(`Model merge error: ${err.message}\n`);
     $("start").disabled = false;
     $("stop").disabled = true;
@@ -1085,7 +1142,8 @@ function wireEvents() {
 
   $("browser-add-selected").addEventListener("click", () => {
     if (state.selectedLoraPaths.size > 0) {
-      addLoraPaths(Array.from(state.selectedLoraPaths));
+      if (state.browserMode === "norm-lora") addNormPaths(Array.from(state.selectedLoraPaths));
+      else addLoraPaths(Array.from(state.selectedLoraPaths));
       state.selectedLoraPaths.clear();
       $("browser").close();
     } else {
@@ -1292,6 +1350,44 @@ function wireEvents() {
   $("h3-representation").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
   $("norm-pick-lora").addEventListener("click", () => openBrowser("norm-lora"));
   ["norm-energy", "norm-max-rank", "norm-diff-energy"].forEach((id) => $(id).addEventListener("change", () => {updateNormalizeVisibility(); saveSettings();}));
+
+  $("queue-add").addEventListener("click", async () => {
+    state.queueCapture = true;
+    state.queueCaptured = null;
+    try { await state.onRunClick(); } catch {}
+    state.queueCapture = false;
+    if (state.queueCaptured) {
+      log(`Added to queue: ${state.queueCaptured.label}\n`);
+      $("start").disabled = false;
+      $("stop").disabled = true;
+      setStatus("Ready");
+      refreshQueueCount();
+    }
+  });
+  $("queue-open").addEventListener("click", async () => {
+    $("queue-detail").hidden = true;
+    await pollQueue();
+    $("queue-dialog").showModal();
+    startQueuePolling();
+  });
+  $("queue-close").addEventListener("click", () => {
+    $("queue-dialog").close();
+    stopQueuePolling();
+    refreshQueueCount();
+  });
+  $("queue-run").addEventListener("click", async () => {
+    try { await api("/api/queue/run", {method: "POST"}); } catch (err) { log(`Queue run failed: ${err.message}\n`); }
+    pollQueue();
+  });
+  $("queue-stop").addEventListener("click", async () => {
+    try { await api("/api/queue/stop", {method: "POST"}); } catch (err) { log(`Queue stop failed: ${err.message}\n`); }
+    pollQueue();
+  });
+  $("queue-clear").addEventListener("click", async () => {
+    try { await api("/api/queue/clear", {method: "POST"}); } catch {}
+    $("queue-detail").hidden = true;
+    pollQueue();
+  });
   $("h3-clear-optional").addEventListener("click", () => {
     state.h3TargetPath = state.h3CurvePath = "";
     setPathLabel("h3-target-label", "", "Pick…"); setPathLabel("h3-curve-label", "", "Pick…");
@@ -1300,23 +1396,18 @@ function wireEvents() {
   $("compose-merge-algorithm").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
   ["h3-turbo-complete", "h3-quant-policy", "quant-verbose", "h3-energy", "h3-max-rank"].forEach((id) => $(id).addEventListener("change", saveSettings));
   $("h3-load-recipe").addEventListener("click", loadRecipe);
-  $("start").addEventListener("click", () => {
-    if (state.workflowMode.startsWith("h3-")) {
-      startH3Workflow();
-    } else if (state.workflowMode === "lora") {
-      startLoraMerge();
-    } else if (state.workflowMode === "compose") {
-      startLoraCompose();
-    } else if (state.workflowMode === "extract") {
-      startLoraExtract();
-    } else if (state.workflowMode === "normalize") {
-      startLoraNormalize();
-    } else if (state.workflowMode === "model") {
-      startModelMerge();
-    } else {
-      startJob();
-    }
-  });
+  $("start").addEventListener("click", () => { onRunClick(); });
+
+  async function onRunClick() {
+    if (state.workflowMode.startsWith("h3-")) await startH3Workflow();
+    else if (state.workflowMode === "lora") await startLoraMerge();
+    else if (state.workflowMode === "compose") await startLoraCompose();
+    else if (state.workflowMode === "extract") await startLoraExtract();
+    else if (state.workflowMode === "normalize") await startLoraNormalize();
+    else if (state.workflowMode === "model") await startModelMerge();
+    else await startJob();
+  }
+  state.onRunClick = onRunClick;
   $("stop").addEventListener("click", stopJob);
   $("clean-memory").addEventListener("click", cleanMemory);
   $("update-app").addEventListener("click", updateApp);
@@ -1355,13 +1446,181 @@ function updateComposeOutputIndicator() {
 }
 
 function selectNormInput(path) {
-  state.normLoraPath = path;
+  if (!state.normLoras.some((entry) => entry.path === path)) state.normLoras.push({path});
   rememberPickerDirectory("norm-lora", path);
-  setPathLabel("norm-lora-label", path);
+  renderNormList();
   saveSettings();
 }
 
-function updateNormalizeVisibility() {
+function addNormPaths(paths) {
+  let added = 0;
+  for (const path of paths) {
+    if (!path.toLowerCase().endsWith(".safetensors")) continue;
+    if (state.normLoras.some((entry) => entry.path === path)) continue;
+    state.normLoras.push({path});
+    added += 1;
+  }
+  if (!added) return log("No new adapter files added.\n");
+  renderNormList();
+  saveSettings();
+}
+
+function renderNormList() {
+  const list = $("norm-list");
+  const label = $("norm-lora-label");
+  if (!list || !list.appendChild || !document.createElement) return;
+  list.textContent = "";
+  if (label) label.textContent = state.normLoras.length ? `${state.normLoras.length} adapter(s)` : "Pick…";
+  for (const entry of state.normLoras) {
+    const chip = document.createElement("span");
+    chip.className = "norm-chip";
+    chip.title = entry.path;
+    const name = document.createElement("b");
+    name.textContent = baseName(entry.path);
+    chip.appendChild(name);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon";
+    remove.textContent = "x";
+    remove.title = "Remove from list";
+    remove.addEventListener("click", () => {
+      state.normLoras = state.normLoras.filter((item) => item.path !== entry.path);
+      renderNormList();
+      saveSettings();
+    });
+    chip.appendChild(remove);
+    list.appendChild(chip);
+  }
+}
+
+function renderNormResults() {
+  const box = document.getElementById("norm-results");
+  if (!box) return;
+  const batch = state.normBatch;
+  if (!batch || !batch.items.length) { box.hidden = true; return; }
+  box.hidden = false;
+  box.textContent = "";
+  const head = document.createElement("p");
+  head.className = "muted-note";
+  head.textContent = `Last run: ${batch.items.filter((item) => item.status === "done").length}/${batch.items.length} succeeded (click an item to replay its log)`;
+  box.appendChild(head);
+  batch.items.forEach((item, index) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `norm-result ${item.status}`;
+    row.textContent = `${item.status === "done" ? "\u2713" : item.status === "failed" ? "\u2717" : "\u2026"} ${item.name}${item.output ? ` \u2192 ${baseName(item.output)}` : ""}`;
+    row.title = item.error || "Click to replay this item's full log";
+    row.addEventListener("click", () => {
+      log(`\n\u2501\u2501 ${item.name} (${item.status}) \u2501\u2501\n${(batch.segments[index] || []).join("")}\n`);
+    });
+    box.appendChild(row);
+  });
+}
+
+let queuePollTimer = null;
+
+async function refreshQueueCount() {
+  try {
+    const q = await api("/api/queue");
+    const count = $("queue-count");
+    if (count) count.textContent = q.items.length;
+    state.queueRunning = q.running;
+  } catch {}
+}
+
+async function pollQueue() {
+  let q;
+  try { q = await api("/api/queue"); } catch { return; }
+  state.queueRunning = q.running;
+  const count = $("queue-count");
+  if (count) count.textContent = q.items.length;
+  if (!document.getElementById || !document.getElementById("queue-dialog") || !$("queue-dialog").open) return;
+  const pending = q.items.filter((item) => item.status === "pending").length;
+  setStatusText(q);
+  $("queue-run").disabled = q.running || !pending;
+  $("queue-stop").disabled = !q.running;
+  if (q.running) $("stop").disabled = false;
+  renderQueueList(q.items);
+  const running = q.items.find((item) => item.status === "running");
+  if (running && running.job_id && state.jobId !== running.job_id) {
+    state.jobId = running.job_id;
+    attachEvents(running.job_id);
+  }
+}
+
+function setStatusText(q) {
+  const pending = q.items.filter((item) => item.status === "pending").length;
+  const status = $("queue-status");
+  if (!status) return;
+  status.textContent = q.running ? "Running\u2026" : (pending ? `${pending} pending` : "");
+}
+
+function renderQueueList(items) {
+  const list = $("queue-list");
+  list.textContent = "";
+  const icons = {pending: "\u25cb", running: "\u25b6", done: "\u2713", failed: "\u2717", stopped: "\u25a0"};
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = `queue-item ${item.status}`;
+    const main = document.createElement("button");
+    main.type = "button";
+    main.className = "queue-item-main";
+    main.textContent = `${icons[item.status] || "?"} ${item.label}`;
+    main.title = "Click to show this item's report";
+    main.addEventListener("click", () => showQueueItemLog(item));
+    row.appendChild(main);
+    const meta = document.createElement("span");
+    meta.className = "browser-meta";
+    meta.textContent = `${item.mode}${item.error ? ` \u2014 ${item.error}` : ""}`;
+    row.appendChild(meta);
+    if (item.status !== "running") {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "icon";
+      del.textContent = "x";
+      del.title = "Remove this item";
+      del.addEventListener("click", async () => {
+        try { await api(`/api/queue/items/${item.id}`, {method: "DELETE"}); } catch {}
+        pollQueue();
+      });
+      row.appendChild(del);
+    }
+    list.appendChild(row);
+  }
+}
+
+async function showQueueItemLog(item) {
+  const detail = $("queue-detail");
+  detail.hidden = false;
+  if (!item.job_id) {
+    detail.textContent = `${item.label}\nstatus: ${item.status} \u2014 not started yet\npayload: ${item.payload ? JSON.stringify(item.payload) : ""}`;
+    return;
+  }
+  let data;
+  try { data = await api(`/api/jobs/${item.job_id}/log`); } catch (err) { detail.textContent = `Log unavailable: ${err.message}`; return; }
+  const lines = (data.events || []).map((ev) => {
+    if (ev.type === "item_start") return `\u2501\u2501 ${ev.data.name} \u2501\u2501\n`;
+    if (ev.type === "item_done") return `\u2501\u2501 ${ev.data.name}: done \u2501\u2501\n`;
+    if (ev.type === "item_error") return `\u2501\u2501 ${ev.data.name}: FAILED \u2014 ${ev.data.error} \u2501\u2501\n`;
+    if (ev.text) return ev.text;
+    if (ev.status) return `[${ev.status}]\n`;
+    return "";
+  });
+  detail.textContent = `${item.label} \u2014 ${item.status}${item.error ? ` (${item.error})` : ""}\n\n${lines.join("")}`;
+  detail.scrollTop = 0;
+}
+
+function startQueuePolling() {
+  stopQueuePolling();
+  queuePollTimer = setInterval(pollQueue, 1500);
+}
+
+function stopQueuePolling() {
+  if (queuePollTimer) clearInterval(queuePollTimer);
+  queuePollTimer = null;
+}
+
+async function updateNormalizeVisibility() {
   const note = $("norm-mode-note");
   if (!note || !$("norm-diff-energy-label")) return;
   const moss = state.architecture === "MOSS Image";
@@ -1468,8 +1727,8 @@ async function openBrowser(mode) {
   $("browser-title").textContent = titleMap[mode] || "Choose Checkpoint";
   const addSel = $("browser-add-selected");
   const addAllBtn = $("browser-add-all");
-  if (addAllBtn) addAllBtn.style.display = mode === "lora" ? "" : "none";
-  if (addSel) addSel.style.display = mode === "lora" ? "" : "none";
+  if (addAllBtn) addAllBtn.style.display = (mode === "lora" || mode === "norm-lora") ? "" : "none";
+  if (addSel) addSel.style.display = (mode === "lora" || mode === "norm-lora") ? "" : "none";
   state.selectedLoraPaths.clear();
   state.browserSearchQuery = "";
   state.browserSearchRecursive = false;
@@ -1572,7 +1831,7 @@ function renderBrowserList() {
       ev.dataTransfer.setData("text/uri-list", `file://${item.path}`);
     });
 
-    if (state.browserMode === "lora" && !item.is_dir) {
+    if ((state.browserMode === "lora" || state.browserMode === "norm-lora") && !item.is_dir) {
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = state.selectedLoraPaths.has(item.path);
@@ -1618,7 +1877,6 @@ function renderBrowserList() {
         $("browser").close();
       } else if (state.browserMode === "norm-lora" && !item.is_dir) {
         selectNormInput(item.path);
-        $("browser").close();
       } else if (state.browserMode === "mm-overlay" && !item.is_dir) {
         selectModelMergeOverlay(item.path);
       } else if (state.browserMode === "extract-merged" && !item.is_dir) {
@@ -1633,7 +1891,7 @@ function renderBrowserList() {
         setPathLabel("extract-pruned-label", item.path);
         saveSettings();
         $("browser").close();
-      } else if (state.browserMode === "lora" && !item.is_dir) {
+      } else if ((state.browserMode === "lora" || state.browserMode === "norm-lora") && !item.is_dir) {
         // Toggle selection instead of immediately adding
         const cb = btn.querySelector('input[type="checkbox"]');
         if (cb) {
@@ -1926,7 +2184,7 @@ async function startH3Workflow() {
     const route = diffusers ? "/api/h3/diffusers-lora" : converting ? "/api/h3/adapter-convert" : "/api/h3/prune";
     const data = await api(route, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     state.jobId = data.job_id; attachEvents(data.job_id);
-  } catch (err) {log(`H3 workflow failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true;}
+  } catch (err) { if (err && err.queued) return; log(`H3 workflow failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true;}
 }
 
 async function startLoraMerge() {
@@ -1986,6 +2244,7 @@ async function startLoraMerge() {
     state.jobId = data.job_id;
     attachEvents(data.job_id);
   } catch (err) {
+    if (err && err.queued) return;
     log(`LoRA merge failed to start: ${err.message}\n`);
     $("start").disabled = false;
     $("stop").disabled = true;
@@ -2012,11 +2271,11 @@ async function startLoraCompose() {
       dry_run: dryRun,
     })});
     state.jobId = data.job_id; attachEvents(data.job_id);
-  } catch (err) { log(`LoRA composition failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
+  } catch (err) { if (err && err.queued) return; log(`LoRA composition failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
 }
 
 async function startLoraNormalize() {
-  if (!state.normLoraPath) return log("Select the adapter to normalize.\n");
+  if (!state.normLoras.length) return log("Select at least one adapter to normalize.\n");
   const dryRun = $("mm-dry-run").checked;
   const arch = state.architecture === "Not set" ? "" : state.architecture;
   const moss = arch === "MOSS Image";
@@ -2024,13 +2283,12 @@ async function startLoraNormalize() {
   const maxRank = Number($("norm-max-rank").value) || 0;
   const diffEnergy = Number($("norm-diff-energy").value) || 0;
   if ((energy && (energy < 0.5 || energy > 1)) || (diffEnergy && (diffEnergy < 0.5 || diffEnergy > 1))) return log("SVD energy targets must be 0 (off) or between 0.5 and 1.\n");
-  const stem = state.normLoraPath.split("/").pop().replace(/\.safetensors$/i, "");
   const body = {
-    input_path: state.normLoraPath,
+    input_paths: state.normLoras.map((entry) => entry.path),
     output_dir: "",
-    output_name: $("model-name").value ? `${$("model-name").value}.safetensors` : `${stem}_normalized.safetensors`,
     dry_run: dryRun,
   };
+  if (state.normLoras.length === 1 && $("model-name").value) body.output_name = `${$("model-name").value}.safetensors`;
   let route;
   if (moss) {
     route = "/api/moss/convert-lora";
@@ -2043,7 +2301,7 @@ async function startLoraNormalize() {
   try {
     const data = await api(route, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     state.jobId = data.job_id; attachEvents(data.job_id);
-  } catch (err) { log(`LoRA normalize failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
+  } catch (err) { if (err && err.queued) return; log(`LoRA normalize failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
 }
 
 async function startLoraExtract() {
@@ -2066,7 +2324,7 @@ async function startLoraExtract() {
       ...(limitBlocks ? {selected_blocks: [...state.extractSelectedBlocks]} : {}),
     })});
     state.jobId = data.job_id; attachEvents(data.job_id);
-  } catch (err) { log(`LoRA extract failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
+  } catch (err) { if (err && err.queued) return; log(`LoRA extract failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
 }
 
 async function startJob() {
@@ -2102,6 +2360,7 @@ async function startJob() {
     state.jobId = data.job_id;
     attachEvents(data.job_id);
   } catch (err) {
+    if (err && err.queued) return;
     log(`Start failed: ${err.message}\n`);
     $("start").disabled = false;
     $("stop").disabled = true;
@@ -2115,6 +2374,7 @@ function attachEvents(id) {
   clearProgressLine(); // stale line from a finished job must not linger.
   state.events = new EventSource(`/api/jobs/${id}/events`);
   let doneHandled = false;
+  let batch = null; // structured item events from batch engines (normalize/moss convert)
 
   function markDone() {
     if (doneHandled) return;
@@ -2125,11 +2385,33 @@ function attachEvents(id) {
 
   state.events.onmessage = (msg) => {
     const ev = JSON.parse(msg.data);
-    if (ev.type === "progress") {
+    if (ev.type === "item_start") {
+      batch = batch || {items: [], segments: {}, index: -1, job: id};
+      batch.index = ev.data.index;
+      batch.items[ev.data.index] = {name: ev.data.name, status: "running"};
+      batch.segments[ev.data.index] = [];
+      log(`\n\u2501\u2501 Item ${ev.data.index + 1}/${ev.data.total}: ${ev.data.name} \u2501\u2501\n`);
+    } else if (ev.type === "item_done") {
+      const item = batch && batch.items[ev.data.index];
+      if (item) {
+        item.status = "done";
+        const wrote = (batch.segments[ev.data.index].join("").match(/Wrote [^\n]*?: (\/\S+)/) || [])[1];
+        if (wrote) item.output = wrote;
+      }
+      log(`\u2501\u2501 ${ev.data.name}: done \u2501\u2501\n`);
+    } else if (ev.type === "item_error") {
+      const item = batch && batch.items[ev.data.index];
+      if (item) { item.status = "failed"; item.error = ev.data.error; }
+      log(`\u2501\u2501 ${ev.data.name}: FAILED \u2014 ${ev.data.error} \u2501\u2501\n`);
+    } else if (ev.type === "batch_done") {
+      log(`\u2501\u2501 Batch complete: ${ev.data.done}/${ev.data.total} succeeded \u2501\u2501\n`);
+      if (batch) { state.normBatch = batch; renderNormResults(); }
+    } else if (ev.type === "progress") {
       // Self-updating single line inside the console window. Deliberately NOT
       // appended to the scrollback and NOT written to the topbar status line.
       showProgressLine(ev.text);
     } else {
+      if (batch && batch.index >= 0 && ev.type === "log" && batch.segments[batch.index]) batch.segments[batch.index].push(ev.text);
       if (ev.text) log(ev.text);
       if (ev.status) setStatus(ev.status);
     }
@@ -2171,6 +2453,12 @@ function tryReconnectEvents() {
 }
 
 async function stopJob() {
+  if (!state.jobId && state.queueRunning) {
+    await api("/api/queue/stop", {method: "POST"});
+    setStatus("Stopping queue");
+    pollQueue();
+    return;
+  }
   if (!state.jobId) return;
   await api(`/api/jobs/${state.jobId}/stop`, {method: "POST"});
   setStatus("Stopping");

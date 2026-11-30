@@ -821,3 +821,28 @@ dialog::backdrop { background: rgba(0,0,0,.58); backdrop-filter: blur(4px); }
 #mm-info-body .info-row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; padding: 3px 0; font-size: 13px; }
 #mm-info-body .info-row code { color: var(--blue); font-family: ui-monospace, monospace; font-size: 12px; }
 #mm-info-body p { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+
+/* Normalize multi-select + batch results */
+.norm-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.norm-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12.5px; max-width: 100%; }
+.norm-chip b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; font-weight: 600; }
+.norm-chip button.icon { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
+.norm-chip button.icon:hover { color: var(--red); }
+.norm-results { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.norm-result { text-align: left; border: 1px solid var(--line); background: transparent; color: var(--text); border-radius: 6px; padding: 6px 9px; cursor: pointer; font-size: 12.5px; }
+.norm-result.done { border-color: var(--green); }
+.norm-result.failed { border-color: var(--red); }
+.norm-result.running { border-color: var(--blue); }
+
+/* Task queue dialog */
+#queue-dialog { width: min(780px, 94vw); max-height: 86vh; overflow: auto; }
+.queue-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.queue-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 13px; }
+.queue-item.done { border-color: var(--green); }
+.queue-item.failed { border-color: var(--red); }
+.queue-item.running { border-color: var(--blue); }
+.queue-item-main { flex: 1; text-align: left; background: transparent; border: 0; color: var(--text); cursor: pointer; font-size: 13px; }
+.queue-item .browser-meta { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.queue-item button.icon { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
+.queue-item button.icon:hover { color: var(--red); }
+.queue-detail { white-space: pre-wrap; max-height: 34vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 10px; font-size: 12.5px; }

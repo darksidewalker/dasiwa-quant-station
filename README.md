@@ -130,6 +130,7 @@ An architecture marked with 🔒 has locally verified preserve/rescue tables. Ot
 | Convert Adapter | full-width H3 adapter → pruned-gauge adapter | MiniMax H3 only |
 | Diffusers → H3 | Diffusers-format H3 LoRA → ComfyUI-native H3 LoRA (exact or SVD re-rank) | MiniMax H3 only |
 | Normalize LoRA | any adapter → canonical adapter (checkpoint-native keys, alpha folded, factorized LoKr materialized; MOSS split q/k/v → exact fused QKV) | WAN 2.2, LTX-2.3, Krea 2, MiniMax H3, MOSS Image |
+| Queue | any of the above, added with **+ Queue**, run one after another with a per-item report | all modes |
 | Model Merge | two H3 checkpoints → merged checkpoint | MiniMax H3 only |
 
 If an INT8 model produces pixel clutter, first try **INT8 Tensor-wise**. W4A8, W6A8 and NVFP4 HQ are MiniMax H3 only.
@@ -183,6 +184,18 @@ The 30-layer plan is a single source of truth in `core/layer_config_builder.py` 
 The pattern audit detects which profile an H3 NVFP4 file actually uses — `nvfp4_pure`, `nvfp4_hq_mixed`, `nvfp4_fp8_adaln_mixed`, or `nvfp4_mixed_unknown` — and reports mixed retention in a dedicated **MIXED-KEPT** section as a recognized variant, not a pattern miss. H3's heavy linears (incl. `fc2`) are excluded from the suspicious check, so intentionally-BF16 layers are never falsely flagged.
 
 ---
+
+## Task Queue
+
+Any mode's current settings can be captured with **+ Queue** next to the Start button instead of running immediately — the same validation runs, and the exact payload is stored server-side. Open **Queue (n)** in the top bar to:
+
+- **Run Queue**: pending items run one at a time in list order; a failing item does not stop the rest
+- **Stop Queue / delete single items / Clear Finished**
+- **Click any item** for its report: status, error, and the full retained job log (`/api/jobs/{id}/log`)
+
+The queue keeps running on the server while the page is closed; reopening the app restores the count and re-attaches the live console of the running item.
+
+**Normalize LoRA** additionally accepts multiple adapters in one run: pick several files with checkboxes/Select All, and one batch normalizes them all, writing `<adapter>_normalized.safetensors` next to each input and showing a per-item ✓/✗ report in the side panel (click a row to replay that item's log).
 
 ## LoRA Merge Workflow
 

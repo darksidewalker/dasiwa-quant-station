@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.xx-queue (unreleased, uncommitted)
+
+- **Task Queue (all modes)**: new **+ Queue** button captures the current mode's exact settings (same validation as Start) and enqueues them on the server (`POST /api/queue`). The topbar **Queue (n)** opens a dialog with Run Queue / Stop / Clear, live status dots and a per-item report: click any item to see its full retained log and outputs (`GET /api/jobs/{id}/log`; jobs now keep a 4000-event log). Items run one at a time in list order; a failed item does not stop the rest; pending items can be deleted; the queue keeps running server-side across page reloads and the UI re-attaches its live console.
+- **Normalize LoRA multi-select**: the picker now supports checkboxes/Select All and the panel lists every queued adapter as removable chips. One run processes all of them (`input_paths`); each output is named `<adapter>_normalized.safetensors` next to its input (single-adapter runs keep the Display & Output Name). `core/batch_runner.py` wraps both normalize engines: structured `item_start/item_done/item_error/batch_done` events, per-item failure isolation, exactly one final done event.
+- The Normalize panel shows a **batch result report** (✓/✗ per adapter, click to replay that item's log).
+- Tests: `internal/app/queue_api_test.go` (real end-to-end queue run incl. failure isolation + retained report log), `tests/web_queue.test.js` (5: capture routing, labels, route parity with the Go server), `tests/test_batch_runner.py` (4); web suite 55, Python 384, go test ok.
+
 ## 2026.12.xx-lora-normalize (unreleased, uncommitted)
 
 - **LoRA Normalize (all architectures)**: new generic standardizer `core/lora_normalize_engine.py` (bridge `lora-normalize`, API `POST /api/lora/normalize`, topbar **Normalize LoRA** mode) for WAN 2.2 / LTX-2.3 / Krea 2 / MiniMax H3; the **Normalize LoRA** mode routes MOSS Image to the dedicated fused-QKV converter (`POST /api/moss/convert-lora`, `moss-lora-convert`). Canonicalizes kohya `lora_unet_*`, PEFT `lora_A.<adapter>.weight`, `base_model.model.` / `diffusion_model.` prefixes and mixed prefix combos into the checkpoint's own key convention; folds per-tensor alpha into the B factor (output carries no alpha keys); maps more kohya leaves (WAN self/cross_attn + ffn.0/2, Krea `first/tmlp.N/tproj.N/txtmlp.N`, H3 `audio_patch_proj/final_layer.*`).
