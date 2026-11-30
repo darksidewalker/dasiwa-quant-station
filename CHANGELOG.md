@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.xx-moss-quant (unreleased, uncommitted)
+
+- **MOSS Image quantization now runs** (previously aborted with `Unknown architecture 'MOSS Image'`, and the layer-config builder failed on the missing `RESCUE_PATTERNS` entry). `ARCH_REGISTRY` gains MOSS as a layer-config-only arch (no upstream flag; convert_to_quant 1.3.4 has no MOSS preset), `RESCUE_PATTERNS["MOSS Image"] = []`, and a `MOSS Image` modelspec template (was falling back to WAN 2.2 metadata).
+- **MOSS preserve policy**: existing structural patterns rewritten fullmatch-safe/prefix-tolerant (the old `^shared_block_modulation(\.|$)`-style forms failed `re.fullmatch` on `.weight/.bias` keys). New `QUANT_PRESERVE_PATTERNS` (quantization-only, applied by the layer config, GGUF sensitivity map and pattern audit; LoRA merge/GRAVITON unchanged) keeps `video_embedder` (input patchify), `final_linear_video` (output head) and `text_embedder` (2-block text refiner + proj) at BF16.
+- Verified on `mossImage_sft_bf16.safetensors`: audit 211 preserve / 168 default; real INT8 Row-wise ConvRot run via `POST /api/quantize` → 5.41 GB, exactly the 168 block linears INT8 (`convrot_groupsize 256, per_row`), all else BF16; loads in ComfyUI as `MOSSImage` with 168 quantized modules; forward vs BF16 on fixed random inputs cos 0.994-0.997 at t = 0.9/0.5/0.1.
+- Tests: MOSS cases in `tests/test_layer_config_builder.py` (real key families, raw/stem/prefixed, search + fullmatch) and `tests/test_safetensors_engine_commands.py` (command carries layer config, zero arch flags, row-wise `_default`).
+
 ## 2026.12.xx-queue (unreleased, uncommitted)
 
 - **Task Queue (all modes)**: new **+ Queue** button captures the current mode's exact settings (same validation as Start) and enqueues them on the server (`POST /api/queue`). The topbar **Queue (n)** opens a dialog with Run Queue / Stop / Clear, live status dots and a per-item report: click any item to see its full retained log and outputs (`GET /api/jobs/{id}/log`; jobs now keep a 4000-event log). Items run one at a time in list order; a failed item does not stop the rest; pending items can be deleted; the queue keeps running server-side across page reloads and the UI re-attaches its live console.

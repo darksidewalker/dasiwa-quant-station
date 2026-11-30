@@ -67,6 +67,18 @@ MODEL_METADATA_CONFIGS = {
         "modelspec.resolution_native": "2560x1440",
         "modelspec.resolution_aspect": "16:9",
     },
+    "MOSS Image": {
+        "modelspec.title": "{model_name}",
+        "modelspec.description": "MOSS-Image 5B single-stream text-to-image diffusion transformer quantized via DaSiWa Station.",
+        "modelspec.architecture": "moss_image",
+        "modelspec.implementation": "https://github.com/OpenMOSS/MOSS-Image",
+        "modelspec.license": "apache-2.0 and Custom License Addendum Distribution Restriction",
+        "modelspec.tags": "text-to-image, diffusion-transformer, moss-image, DaSiWa",
+        "modelspec.resolution": "1024x1024",
+        "modelspec.resolution_hints": "1024x1024, 1536x1536, 2048x2048",
+        "modelspec.resolution_native": "1024x1024",
+        "modelspec.resolution_aspect": "1:1",
+    },
     "Flux.2": {
         "modelspec.title": "{model_name}",
         "modelspec.description": "Flux.2 diffusion model quantized via DaSiWa Station.",

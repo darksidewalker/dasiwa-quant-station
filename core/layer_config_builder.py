@@ -123,12 +123,14 @@ PRESERVE_PATTERNS = {
         # rope band table, per-block norms and QK norms, timestep/video-head
         # modulation and the input/output norm+head path. Heavy projections
         # (layers.N.proj.*) stay quantizable.
-        r"^rope(\.|$)",
-        r"^.*\.[qk]_norm($|\..*)",
-        r"^.*\.norm[12](\.|$)",
-        r"^(?:shared_block_modulation|video_head_modulation)(\.|$)",
-        r"^time_embedding(\.|$)",
-        r"^final_norm_video(\.|$)",
+        # Fullmatch-safe and prefix-tolerant: match raw keys incl. .weight/
+        # .bias, audit stems without .weight, and model.diffusion_model.*.
+        r"^(.*\.)?rope($|\..*)",
+        r"^.*(^|\.)[qk]_norm($|\..*)",
+        r"^.*(^|\.)norm[12]($|\..*)",
+        r"^(.*\.)?(shared_block_modulation|video_head_modulation)($|\..*)",
+        r"^(.*\.)?time_embedding($|\..*)",
+        r"^(.*\.)?final_norm_video($|\..*)",
     ],
     "WAN 2.2": [
     # Patterns use (^|\.) to match both naked keys and keys still carrying
@@ -204,6 +206,33 @@ PRESERVE_PATTERNS = {
 }
 
 
+# Quantization-only preserves: layers that must stay at source precision in
+# quantized outputs but stay mergeable for LoRA merge / GRAVITON (which read
+# PRESERVE_PATTERNS directly). Applied by the layer config builder, GGUF
+# sensitivity maps and the pattern audit.
+QUANT_PRESERVE_PATTERNS = {
+    "MOSS Image": [
+        # Verified against mossImage_sft_bf16 (379 tensors). Input patchify
+        # (3072x128) and output head (128x3072) - the IO layers every other
+        # architecture keeps at source precision (patchify_proj/proj_out,
+        # patch_embedding/head, video_patch_proj/final_layer, first/last).
+        r"^(.*\.)?video_embedder($|\..*)",
+        r"^(.*\.)?final_linear_video($|\..*)",
+        # Text conditioning refiner (2 blocks + 4096->3072 proj, ~239M
+        # params), the analogue of H3 token_refiner / WAN text_embedding.
+        r"^(.*\.)?text_embedder($|\..*)",
+    ],
+}
+
+
+def quant_preserve_patterns(model_type):
+    """PRESERVE_PATTERNS plus quantization-only preserves (None if unknown)."""
+    base = PRESERVE_PATTERNS.get(model_type)
+    if base is None:
+        return None
+    return list(base) + list(QUANT_PRESERVE_PATTERNS.get(model_type, []))
+
+
 # Sensitive layers: use FP8 when the base format is lower than FP8.
 # On FP8 base these are intentionally left at the base format, not kept
 # BF16/FP16; official LTX-2 FP8 cast policy quantizes these transformer
@@ -230,6 +259,9 @@ RESCUE_PATTERNS = {
     # precision, heavy linears go to the low-bit base format. No FP8 rescue
     # middle tier needed — for NVFP4, heavy linears go straight to NVFP4.
     "MiniMax H3": [],
+    # MOSS Image: structural/IO layers stay at source precision, the 168
+    # block linears (layers.N.proj.*) take the base format. No FP8 tier.
+    "MOSS Image": [],
 }
 
 
@@ -304,7 +336,7 @@ def build_layer_config_dict(model_type, base_format_ui_label):
             f"Valid: {list(BASE_FORMAT_FOR_CONFIG)}"
         )
 
-    preserve_patterns = PRESERVE_PATTERNS.get(model_type)
+    preserve_patterns = quant_preserve_patterns(model_type)
     rescue_patterns = RESCUE_PATTERNS.get(model_type)
     if preserve_patterns is None or rescue_patterns is None:
         raise ValueError(

@@ -172,6 +172,10 @@ def run_safe_conversion(MODELS_DIR, source_path, formats, model_name, model_type
         # Verified installed convert-to-quant 1.3.4 exposes --minimaxh3.
         # Local structural skips remain stricter than this upstream preset.
         "MiniMax H3":        {"flag": "--minimaxh3",          "optimizer": _OPTIMIZER_DEFAULT},
+        # convert_to_quant 1.3.4 has no MOSS preset. Layer-config-only arch:
+        # the local MOSS preserve table (layer_config_builder) carries every
+        # structural/IO skip; zero upstream architecture flags.
+        "MOSS Image":        {"flag": None,                  "optimizer": _OPTIMIZER_DEFAULT},
         # Other convert_to_quant presets. No verified layer-name patterns
         # in this project yet, so layer-config is skipped and we rely on
         # the convert_to_quant preset's own skip rules.

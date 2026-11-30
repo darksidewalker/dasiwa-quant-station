@@ -330,6 +330,76 @@ class LayerConfigBuilderTests(unittest.TestCase):
         from core.layer_config_builder import H3_NVFP4_HQ_LAYER_PLAN
         self.assertEqual(len(H3_NVFP4_HQ_LAYER_PLAN), 30)
 
+    # --- MOSS Image ---------------------------------------------------------
+    # Every distinct key family of mossImage_sft_bf16.safetensors (379 keys,
+    # 42 blocks); block keys are listed for blocks 0 and 41.
+    _MOSS_SKIP_KEYS = (
+        "rope.bands",
+        "final_norm_video.weight",
+        "final_linear_video.weight",
+        "video_embedder.weight",
+        "video_embedder.bias",
+        "shared_block_modulation.weight",
+        "shared_block_modulation.bias",
+        "video_head_modulation.weight",
+        "video_head_modulation.bias",
+        "time_embedding.0.weight",
+        "time_embedding.0.bias",
+        "time_embedding.2.weight",
+        "time_embedding.2.bias",
+        "text_embedder.proj.weight",
+        "text_embedder.proj.bias",
+        "text_embedder.blocks.0.qkv.weight",
+        "text_embedder.blocks.0.qkv.bias",
+        "text_embedder.blocks.1.proj.weight",
+        "text_embedder.blocks.1.ffn_gate.weight",
+        "text_embedder.blocks.1.ffn_up.bias",
+        "text_embedder.blocks.1.ffn_down.weight",
+        "text_embedder.blocks.0.q_norm.weight",
+        "text_embedder.blocks.0.norm1.weight",
+        "layers.0.q_norm.weight",
+        "layers.41.k_norm.weight",
+        "layers.0.norm1.weight",
+        "layers.41.norm2.weight",
+    )
+    _MOSS_QUANT_KEYS = tuple(
+        f"layers.{n}.proj.{leaf}.weight"
+        for n in (0, 41)
+        for leaf in ("qkv", "o", "ffn_up_gate", "ffn_down")
+    )
+
+    def test_moss_int8_convrot_skips_structural_and_io_layers(self):
+        config, summary = build_layer_config_dict("MOSS Image", "INT8 Row-wise ConvRot Runtime")
+        self.assertEqual(summary["rescue_count"], 0)
+        self.assertEqual(config["_default"]["format"], "int8_tensorwise")
+        self.assertEqual(config["_default"].get("scaling_mode"), "row")
+        for key in self._MOSS_SKIP_KEYS:
+            stem = key[:-7] if key.endswith(".weight") else key
+            for variant in (key, stem, f"model.diffusion_model.{key}"):
+                self.assertEqual(self._action_for(config, variant), {"skip": True}, variant)
+                # convert_to_quant default matching is re.search on the stem.
+                self.assertTrue(any(re.search(p, variant) for p, a in config.items()
+                                    if not p.startswith("_") and a == {"skip": True}), variant)
+        for key in self._MOSS_QUANT_KEYS:
+            for variant in (key, key[:-7], f"model.diffusion_model.{key}"):
+                self.assertNotEqual(self._action_for(config, variant), {"skip": True}, variant)
+                self.assertFalse(any(re.search(p, variant) for p, a in config.items()
+                                     if not p.startswith("_") and a == {"skip": True}), variant)
+
+    def test_moss_every_format_builds_a_config(self):
+        for fmt in ("FP8", "INT8 Tensor-wise", "INT8 Row-wise ConvRot Runtime", "NVFP4"):
+            config, _ = build_layer_config_dict("MOSS Image", fmt)
+            self.assertEqual(self._action_for(config, "shared_block_modulation.weight"), {"skip": True}, fmt)
+
+    def test_moss_io_preserves_are_quant_only_lora_merge_stays_mergeable(self):
+        from utils.moss_layer_profiles import classify_moss_key, is_moss_preserved_key
+        self.assertEqual(classify_moss_key("video_embedder.weight"), "embed")
+        self.assertEqual(classify_moss_key("text_embedder.proj.weight"), "embed")
+        self.assertEqual(classify_moss_key("final_linear_video.weight"), "output")
+        self.assertTrue(is_moss_preserved_key("shared_block_modulation.weight"))
+        self.assertTrue(is_moss_preserved_key("time_embedding.2.weight"))
+        self.assertFalse(is_moss_preserved_key("layers.0.proj.qkv.weight"))
+
 
 if __name__ == "__main__":
     unittest.main()

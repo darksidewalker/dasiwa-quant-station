@@ -106,6 +106,7 @@ An architecture marked with 🔒 has locally verified preserve/rescue tables. Ot
 | LTX-2.3 🔒 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | Krea 2 🔒 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | MiniMax H3 🔒 | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; |
+| MOSS Image 🔒¹ | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x274C; |
 | Flux.2 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | Hunyuan Video | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | Qwen Image | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
@@ -117,6 +118,8 @@ An architecture marked with 🔒 has locally verified preserve/rescue tables. Ot
 | Distillation Small | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | NeRF Large | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | NeRF Small | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
+
+¹ MOSS Image is layer-config-only (no upstream preset). INT8 Row-wise ConvRot Runtime is verified end-to-end (ComfyUI load + forward vs BF16); the other ✅ formats use the same layer config but are not yet loader-verified. GGUF has no MOSS sensitivity/convert mapping yet.
 
 ### Workflow modes
 
@@ -275,7 +278,7 @@ A model-level merge — not LoRA math. Three recipes: **Hybrid MiniMax H3** (fl2
 
 ## Architecture And Preservation
 
-The architecture selection controls the `convert_to_quant` preset and, for verified models, DaSiWa's local preservation table (WAN 2.2, LTX-2.3, Krea 2, MiniMax H3). Unverified architectures fall back to upstream preset skip rules. The layer preservation model — **PRESERVE_PATTERNS** (skip), **RESCUE_PATTERNS** (FP8 bump on lower-bit bases), **BAKED_VAE_PATTERNS** (unconditional companion-module skip) — is explained in [doc/architecture-and-preservation.md](doc/architecture-and-preservation.md).
+The architecture selection controls the `convert_to_quant` preset and, for verified models, DaSiWa's local preservation table (WAN 2.2, LTX-2.3, Krea 2, MiniMax H3, MOSS Image). Unverified architectures fall back to upstream preset skip rules. The layer preservation model — **PRESERVE_PATTERNS** (skip), **RESCUE_PATTERNS** (FP8 bump on lower-bit bases), **BAKED_VAE_PATTERNS** (unconditional companion-module skip) — is explained in [doc/architecture-and-preservation.md](doc/architecture-and-preservation.md).
 
 ---
 

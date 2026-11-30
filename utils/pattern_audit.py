@@ -42,6 +42,7 @@ from core.layer_config_builder import (
     BAKED_VAE_PATTERNS,
     PRESERVE_PATTERNS,
     RESCUE_PATTERNS,
+    quant_preserve_patterns,
     H3_NVFP4_HQ_OUTPROJ_BLOCKS,
     H3_NVFP4_HQ_FC2_BLOCKS,
     H3_NVFP4_HQ_LAYER_PLAN,
@@ -267,7 +268,7 @@ def audit_patterns(safetensors_path, model_type):
     # which specific rule matched each layer.
     # Include BAKED_VAE_PATTERNS so VAE/vocoder layers (if baked in) show
     # as SKIP rather than SUSPICIOUS.
-    skip_pattern_strs = list(PRESERVE_PATTERNS[model_type]) + list(BAKED_VAE_PATTERNS)
+    skip_pattern_strs = quant_preserve_patterns(model_type) + list(BAKED_VAE_PATTERNS)
     skip_pats = [(p, re.compile(p)) for p in skip_pattern_strs]
     keep_pats = [(p, re.compile(p)) for p in RESCUE_PATTERNS[model_type]]
     suspicious_rx = re.compile("|".join(SUSPICIOUS_PATTERNS))

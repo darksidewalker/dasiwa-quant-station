@@ -171,6 +171,21 @@ class SafetensorsEngineCommandTests(unittest.TestCase):
         # _default is the dedicated nvfp4 base format.
         self.assertEqual(config["_default"]["format"], "nvfp4")
 
+    def test_moss_int8_convrot_is_layer_config_only_with_io_skips(self):
+        import json
+        commands = self._capture_commands("MOSS Image", formats=("INT8 Row-wise ConvRot Runtime",))
+        self.assertEqual(len(commands), 1, "MOSS INT8 ConvRot must not abort")
+        cmd = commands[0]
+        self.assertIn("--layer-config", cmd)
+        for flag in ("--wan", "--ltxv2", "--krea2", "--minimaxh3", "--flux2", "--qwen", "--zimage"):
+            self.assertNotIn(flag, cmd)
+        with open(cmd[cmd.index("--layer-config") + 1]) as f:
+            config = json.load(f)
+        from core.layer_config_builder import QUANT_PRESERVE_PATTERNS
+        for pattern in QUANT_PRESERVE_PATTERNS["MOSS Image"]:
+            self.assertEqual(config.get(pattern), {"skip": True}, pattern)
+        self.assertEqual(config["_default"], {"format": "int8_tensorwise", "scaling_mode": "row"})
+
 
 if __name__ == "__main__":
     unittest.main()

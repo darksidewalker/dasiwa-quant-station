@@ -4,7 +4,7 @@ from core.metadata_manager import write_gguf_meta
 from core.safetensors_engine import write_quant_recipe
 from config import ROOT_DIR
 from safetensors import safe_open
-from core.layer_config_builder import BAKED_VAE_PATTERNS, PRESERVE_PATTERNS, RESCUE_PATTERNS
+from core.layer_config_builder import BAKED_VAE_PATTERNS, RESCUE_PATTERNS, quant_preserve_patterns
 from utils.file_ops import save_log
 
 GGUFY_BIN = os.path.realpath(os.path.join(ROOT_DIR, "bin", "ggufy"))
@@ -43,7 +43,7 @@ def _generate_ggufy_sensitivities(source_path, model_type, convert_arch, is_full
     sensitivities = {}
     
     # Combine patterns for this architecture
-    preserve_list = list(PRESERVE_PATTERNS.get(model_type, [])) + list(BAKED_VAE_PATTERNS)
+    preserve_list = list(quant_preserve_patterns(model_type) or []) + list(BAKED_VAE_PATTERNS)
     rescue_list = list(RESCUE_PATTERNS.get(model_type, []))
 
     with safe_open(source_path, framework="pt", device="cpu") as f:

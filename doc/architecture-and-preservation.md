@@ -11,6 +11,7 @@ verified models, DaSiWa's local preservation table.
 | LTX-2.3 | Yes | Yes | Verified local table, including audio/video connector and gate-sensitive patterns |
 | Krea 2 | Yes | Yes | Verified local table for image diffusion transformer. No convert_to_quant flag; uses generic quantization with local layer config |
 | MiniMax H3 | Yes | Yes | Omni-modal (video+audio) DiT. No upstream convert_to_quant preset (flag=None); the local layer config carries all quality. 2K native (2560x1440). Covers FL2VA and Ref2VA |
+| MOSS Image | Yes | Yes | 5B single-stream image DiT, fused QKV. No upstream preset (flag=None); local layer config keeps rope/norms/QK norms, `shared_block_modulation`, `video_head_modulation`, `time_embedding`, plus quantization-only preserves (`QUANT_PRESERVE_PATTERNS`: `video_embedder`, `final_linear_video`, `text_embedder`) at BF16. Only the 168 `layers.N.proj.{qkv,o,ffn_up_gate,ffn_down}` linears take the base format. LoRA merge still treats the quant-only layers as mergeable |
 | Hunyuan Video, Flux.2, Qwen Image, Z-Image, Z-Image Refiner, Anima, Radiance, Distillation, NeRF, text presets | No | Limited/none | Uses upstream `convert_to_quant` preset skip logic |
 | Not set | No | Skipped | Runs without architecture flag, local layer config, or architecture verification |
 
