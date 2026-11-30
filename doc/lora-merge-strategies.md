@@ -36,9 +36,15 @@ Alpha normalization, per-adapter strength, global strength, and architecture str
 
 **Krea 2 strategies** (Balanced, Style, Content, Detail): Style favors attention; Content favors feed-forward; Detail applies a mild global boost. Structural and normalization tensors remain preserved.
 
+**MOSS Image strategies** (Balanced, Attention, Feed-forward): classify `layers.N.proj.qkv` (fused attention), `proj.o`, `proj.ffn_up_gate`, `proj.ffn_down`, embedder/output, norm/modulation, and other keys. Rope, per-block and QK norms, time/text/video embedders, modulation and the final norm stay preserved. MOSS is an image DiT, so the presets split by subnet rather than motion/visuals.
+
 ## Adapter Input and Output
 
-Inputs may be standard safetensors LoRA (`lora_A/B` or `lora_down/up`), direct LoKr (`lokr_w1/w2`), or ComfyUI `.diff`. Direct LoKr uses `delta = kron(w1, w2)` and ignores stored alpha for ComfyUI parity. Factorized LoKr (`lokr_w1_a/b`, `lokr_w2_a/b`, optional `lokr_t2`) is reported but unsupported.
+Inputs may be standard safetensors LoRA (`lora_A/B` or `lora_down/up`), PEFT/Diffusers named adapters (`lora_A.<adapter>.weight`), direct LoKr (`lokr_w1/w2`), or ComfyUI `.diff`. Direct LoKr uses `delta = kron(w1, w2)` and ignores stored alpha for ComfyUI parity. Factorized LoKr (`lokr_w1_a/b`, `lokr_w2_a/b`, optional `lokr_t2`) is reported but unsupported.
+
+**Fused-QKV fan-in**: a split `q`/`k`/`v` adapter whose base only carries a fused `*.qkv` weight (MOSS Image and similar uniform-MHA layouts) is mapped onto the corresponding third of the fused rows (q|k|v order) instead of being dropped. The guard requires `out_features = 3 × adapter rows` and matching column counts; GQA-shaped fusion is refused and the pair stays reported as unmatched. If the same LoRA also ships a direct `.qkv` pair (musubi/kohya exports do), the split fan-in pairs are skipped as duplicates (`duplicate_fanin_skipped`) so the attention update is never double-baked. MOSS kohya exports (`lora_unet_layers_N_proj_qkv…`) map through the standard underscore naming table.
+
+**Partial-match safety gate**: when a LoRA has at least one adapter pair and half or more of its pairs (including `.diff` patches) miss the base checkpoint, the run aborts with a per-file report instead of silently baking a partial LoRA; dry runs abort the same way. Smaller unmatched fractions always log an explicit WARNING. Enable **Allow partial LoRA matches** to override.
 
 Standard LoRA output writes canonical `.lora_A.weight` and `.lora_B.weight` tensors. Scale is absorbed into the factors, so no alpha is written. SVD chooses the smallest rank meeting the requested Frobenius-energy target, bounded by Max Rank when nonzero; the cap can prevent reaching the target.
 

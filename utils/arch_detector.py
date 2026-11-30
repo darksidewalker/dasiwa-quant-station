@@ -66,6 +66,17 @@ ARCH_MARKERS = {
         re.compile(r"^adaln_t_table$"),            # pruned variant
         re.compile(r"^time_embedder\.proj_in\.weight$"),  # full (non-pruned) variant
     ],
+    "MOSS Image": [
+        # openmoss/MOSS-Image (Comfy-Org/MOSS-Image, Civitai "MOSS Image").
+        # Single-stream image DiT with fused QKV and gate-fused MLP. Verified
+        # against mossImage_sft_bf16.safetensors: layers.N.proj.* plus
+        # video/text embedders and the final video head.
+        re.compile(r"^layers\.\d+\.proj\.qkv\.weight$"),
+        re.compile(r"^layers\.\d+\.proj\.ffn_up_gate\.weight$"),
+        re.compile(r"^video_embedder\."),
+        re.compile(r"^final_linear_video$"),
+        re.compile(r"^shared_block_modulation\."),
+    ],
 }
 
 FULL_CHECKPOINT_MARKERS = {

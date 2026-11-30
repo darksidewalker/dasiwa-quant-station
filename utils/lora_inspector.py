@@ -192,6 +192,13 @@ def _diff_target_candidates(base: str) -> List[str]:
 
 
 def _split_lora_key(key: str) -> Optional[Tuple[str, str]]:
+    # Diffusers/PEFT named adapters: layers.0.proj.o.lora_A.default.weight
+    # (the adapter name is inserted between the role and .weight). Plain
+    # suffixes below never match this shape, so ordering is safe.
+    named = re.search(r"\.lora_(A|B|down|up)\.[^.]+\.weight$", key)
+    if named:
+        role = "down" if named.group(1) in ("A", "down") else "up"
+        return role, key[: named.start()]
     patterns = [
         ("down", ".lora_A.weight"),
         ("up", ".lora_B.weight"),
@@ -238,6 +245,14 @@ def _target_candidates(base: str) -> List[str]:
         block, family, leaf = h3_refiner_match.groups()
         block = block.replace("token_refiner_blocks_", "token_refiner.blocks.")
         bases.append(f"{block}.{family}.{leaf}")
+    # MOSS Image checkpoints use layers.N.proj.{qkv,q,k,v,o,ffn_up_gate,ffn_down};
+    # kohya-style exports underscore the whole path (lora_unet_layers_0_proj_ffn_down).
+    moss_block_match = re.fullmatch(
+        r"lora_unet_layers_(\d+)_proj_(qkv|q|k|v|o|ffn_up_gate|ffn_down)", base,
+    )
+    if moss_block_match:
+        block, leaf = moss_block_match.groups()
+        bases.append(f"layers.{block}.proj.{leaf}")
     krea_simple_match = re.fullmatch(r"lora_unet_(first|last_linear|tmlp_\d+|tproj_\d+|txtmlp_\d+|txtfusion_projector)", base)
     if krea_simple_match:
         name = krea_simple_match.group(1)

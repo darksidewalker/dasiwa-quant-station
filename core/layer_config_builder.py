@@ -118,6 +118,18 @@ PRESERVE_PATTERNS = {
         # but the pattern makes audit/comparison reports accurate.
         r"^.*\.[qk]_norm($|\..*)",
     ],
+    "MOSS Image": [
+        # Verified against openmoss/MOSS-Image-SFT (mossImage_sft_bf16):
+        # rope band table, per-block norms and QK norms, timestep/video-head
+        # modulation and the input/output norm+head path. Heavy projections
+        # (layers.N.proj.*) stay quantizable.
+        r"^rope(\.|$)",
+        r"^.*\.[qk]_norm($|\..*)",
+        r"^.*\.norm[12](\.|$)",
+        r"^(?:shared_block_modulation|video_head_modulation)(\.|$)",
+        r"^time_embedding(\.|$)",
+        r"^final_norm_video(\.|$)",
+    ],
     "WAN 2.2": [
     # Patterns use (^|\.) to match both naked keys and keys still carrying
     # the model.diffusion_model. prefix, depending on what convert_to_quant

@@ -38,7 +38,7 @@ Detailed reference material lives in the [doc/](doc/) folder — linked from eac
 | Safetensors quantization | FP8, NVFP4, **NVFP4 HQ** (H3 per-block mixed profile), MXFP8, Hybrid MXFP8, INT8 Tensor-wise, INT8 Row-wise ConvRot Runtime, **INT4 ConvRot**, **W4A8 (asym_w4a8_int8)** and **W6A8 (w6a8_int8)** via `silveroxides/convert_to_quant` and `comfy-kitchen` |
 | GGUF conversion | F32/BF16/F16/Q8_0/Q6_K/Q5_K/Q4_K/Q3_K/Q2_K via `ggufy` with sensitivity maps for video tensor preservation |
 | H3 LoRA conversion | **Diffusers → H3**: converts Diffusers-format MiniMax H3 LoRAs (`transformer_blocks.N.attn.to_q`…) to ComfyUI-native H3 keys, exactly or SVD re-ranked |
-| LoRA merge | Architecture-aware additive, consensus, or opt-in GRAVITON checkpoint baking plus base-free LoRA-to-LoRA composition with standard LoRA or direct LoKr output; MiniMax H3, LTX-2.3, WAN 2.2, and Krea 2 profiles, per-adapter strength, dry-run, and strict matching |
+| LoRA merge | Architecture-aware additive, consensus, or opt-in GRAVITON checkpoint baking plus base-free LoRA-to-LoRA composition with standard LoRA or direct LoKr output; MiniMax H3, LTX-2.3, WAN 2.2, Krea 2 and MOSS Image profiles, split q/k/v fan-in onto fused-QKV bases, per-adapter strength, dry-run, strict matching, and a partial-match safety gate |
 | Layer safety | Verified preserve/rescue tables for WAN 2.2, LTX-2.3, and Krea 2. Baked VAE/text/audio companion preservation for full checkpoints |
 | Metadata tools | Preview, read, inject modelspec metadata. In-place header rewrite (avoids GB-scale full rewrites). EC-based `modelspec.watermark` provenance (only-you-can-decode). Stale source hashes (`civitai.hash.*`, `modelspec.hash_sha256`) are dropped from generated outputs — they describe the source checkpoint, not the quant/merge result. **Loader metadata preservation** — per-run checkbox (on by default) that keeps loader-critical `__metadata__` (config, architecture, implementation, runtime quant layout) from the source checkpoint through quantization, LoRA merge, and model merge; the generated layout always wins over stale source layout, and unsupported quantized merge sources fail closed |
 | Diagnostics | 5D tensor scanner, pattern audit, LoRA shape-mismatch detection with ratio analysis |
@@ -206,7 +206,7 @@ This is an experimental community-derived method, not an inference-validated qua
 7. Shape-mismatch diagnostics automatically detect LoRAs trained on different hidden dimensions and warn before merge
 8. The **Display & Output Name** field in the Source panel sets the merged output filename (shared across all merge modes). Start the merge from the sidebar **Start Merge** button
 
-Per-architecture strategy presets (LTX-2.3 All/Video/Audio, WAN 2.2 Balanced/Motion/Visuals, Krea 2 Balanced/Style/Content/Detail, MiniMax H3 Balanced/Motion/Visuals), supported LoRA formats, consensus presets, and recipe reload are documented in [doc/lora-merge-strategies.md](doc/lora-merge-strategies.md).
+Per-architecture strategy presets (LTX-2.3 All/Video/Audio, WAN 2.2 Balanced/Motion/Visuals, Krea 2 Balanced/Style/Content/Detail, MiniMax H3 Balanced/Motion/Visuals, MOSS Image Balanced/Attention/Feed-forward), supported LoRA formats, fused-QKV fan-in, the partial-match safety gate, consensus presets, and recipe reload are documented in [doc/lora-merge-strategies.md](doc/lora-merge-strategies.md).
 
 ### H3 pruning and coordinate-bound adapters
 

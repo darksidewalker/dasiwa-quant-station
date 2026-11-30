@@ -334,6 +334,10 @@
                   <input id="lora-strict" type="checkbox" checked>
                   <span title="Fail if any LoRA key doesn't match the base; uncheck to skip unmatched keys">Strict key matching</span>
                 </label>
+                <label class="checkline">
+                  <input id="lora-allow-partial" type="checkbox">
+                  <span title="Safety gate override: allow baking a LoRA even when half or more of its adapter pairs do not match the base checkpoint (the result will silently miss those contributions)">Allow partial LoRA matches</span>
+                </label>
                 <label class="checkline" id="protect-token-refiner-label" style="display:none" title="Checkpoint baking only: keep MiniMax H3 token_refiner or Krea 2 txtfusion.refiner_blocks unchanged; does not protect a tokenizer or affect adapter composition">
                   <input id="protect-token-refiner" type="checkbox" title="Skip LoRA and direct-diff updates to the known Token Refiner; off by default">
                   <span>Protect Token Refiner</span>

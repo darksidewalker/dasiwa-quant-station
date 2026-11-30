@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026.12.xx-moss-merge (unreleased, uncommitted)
+
+- **MOSS Image is now a first-class LoRA merge architecture.** Auto-detection markers (`layers.N.proj.qkv/ffn_up_gate`, `video_embedder`, `final_linear_video`, `shared_block_modulation`), preserve table, Balanced/Attention/Feed-forward strategy presets, architecture dropdown entry, and verified against `mossImage_sft_bf16.safetensors` (379 tensors).
+- **Fused-QKV fan-in**: split `q`/`k`/`v` adapter pairs bake into the correct third of a fused `*.qkv` base tensor (uniform MHA: rows verified `out = 3 × adapter rows`, matching columns; anything else stays unmatched). Works on CPU, CUDA, consensus and GRAVITON bake paths via zero-padded up factors. If the same LoRA also carries a direct `.qkv` pair (musubi/kohya exports ship both), the fan-in pairs are skipped as duplicates and counted (`duplicate_fanin_skipped`) — no double-baking.
+- **More LoRA input formats discovered/mapped**: PEFT/Diffusers named adapters (`layers.0.proj.o.lora_A.default.weight`) and MOSS kohya naming (`lora_unet_layers_N_proj_{qkv,q,k,v,o,ffn_up_gate,ffn_down}`, with per-tensor alpha). Previously these yielded zero or half matches.
+- **Partial-match safety gate**: a LoRA where ≥50 % of adapter pairs (incl. `.diff`) miss the base aborts the run (dry runs included) with a per-file report instead of silently writing a half-broken checkpoint; smaller gaps log an explicit WARNING. UI checkbox **Allow partial LoRA matches** (`allow_partial_unmatched`) overrides; recorded in recipes.
+- Verified end-to-end on the local MOSS library: all 11 LoRAs (ai-toolkit fused, ai-toolkit split, kohya, diffusers-named) now match 100 %; real fan-in merge of `Moss-Afterlight-V1` (246 ops, 123 fan-in) reproduces hand-computed `q|k|v` row deltas within BF16 rounding (~1e-3).
+- Tests: `tests/test_moss_merge.py` (10): detection, profile, naming, fan-in math, duplicate suppression, alpha scaling, named adapters, consensus fan-in, safety gate + override. Full suite 366 passed; `go test ./internal/app` ok.
+
 ## 2026.11.15-hyperflow-meta (unreleased, uncommitted)
 
 - **HyperFlow H3 Flash checkpoints survive quantization.** The H3 layer-config preserves now keep the loader-contract tensors at source precision: `endpoint_time_embedder.*` (the step-endpoint embedder of the two-time `(t, r)` recipe) and every `.down`/`.up` low-rank factor, which `HyperFlowLoader` installs as plain bf16 ops. Dense `qkv_proj/out_proj/fc1/fc2` still quantize as before. `hyperflow_gate`/`hyperflow_sigmas` always passed through as non-`.weight` tensors; patterns now also cover them in audits.

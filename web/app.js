@@ -88,6 +88,7 @@ function currentSettings() {
       consensusPreset: $("lora-consensus-preset").value,
       adaptive: $("lora-adaptive").checked,
       strict: $("lora-strict").checked,
+      allowPartial: $("lora-allow-partial").checked,
       krea2Unchain: $("krea2-unchain").checked,
       h3TurboComplete: $("h3-turbo-complete").checked,
       protectTokenRefiner: $("protect-token-refiner").checked,
@@ -203,6 +204,7 @@ function loadSettings() {
   $("lora-consensus-preset").value = lora.consensusPreset || "balanced";
   $("lora-adaptive").checked = lora.adaptive ?? s.loraAdaptive ?? false;
   $("lora-strict").checked = lora.strict ?? s.loraStrict ?? true;
+  $("lora-allow-partial").checked = lora.allowPartial ?? s.loraAllowPartial ?? false;
   $("krea2-unchain").checked = lora.krea2Unchain ?? s.krea2Unchain ?? false;
   $("h3-turbo-complete").checked = lora.h3TurboComplete ?? false;
   $("protect-token-refiner").checked = lora.protectTokenRefiner ?? false;
@@ -1189,6 +1191,7 @@ function wireEvents() {
   $("lora-consensus-preset").addEventListener("change", saveSettings);
   $("lora-adaptive").addEventListener("change", saveSettings);
   $("lora-strict").addEventListener("change", saveSettings);
+  $("lora-allow-partial").addEventListener("change", saveSettings);
   $("krea2-unchain").addEventListener("change", saveSettings);
   $("protect-token-refiner").addEventListener("change", saveSettings);
 
@@ -1736,13 +1739,16 @@ function renderLoras() {
   const krea2Strategies = ["Balanced", "Style", "Content", "Detail"];
   // H3 is an omni-modal joint video+audio DiT; offer video+audio emphasis presets.
   const h3Strategies = ["Balanced", "Motion", "Visuals", "Audio"];
+  const mossStrategies = ["Balanced", "Attention", "Feed-forward"];
   const strategies = state.architecture === "Krea 2"
     ? krea2Strategies
     : state.architecture === "WAN 2.2"
       ? wan22Strategies
       : state.architecture === "MiniMax H3"
         ? h3Strategies
-        : ltxStrategies;
+        : state.architecture === "MOSS Image"
+          ? mossStrategies
+          : ltxStrategies;
   state.loras.forEach((lora, idx) => {
     if (!strategies.includes(lora.strategy)) lora.strategy = defaultLoraStrategy();
     const row = document.createElement("div");
@@ -1924,6 +1930,7 @@ async function startLoraMerge() {
         adaptive: $("lora-adaptive").checked,
         dry_run: dryRun,
         strict_matching: $("lora-strict").checked,
+        allow_partial_unmatched: $("lora-allow-partial").checked,
         krea2_unchain: $("krea2-unchain").checked,
         h3_turbo_complete: $("h3-turbo-complete").checked && state.architecture === "MiniMax H3",
         protect_token_refiner: $("protect-token-refiner").checked,
@@ -2557,6 +2564,7 @@ async function parseRecipeAndApply(recipeText, fileName) {
     $("lora-adaptive").checked = adaptive;
     $("mm-dry-run").checked = dryRun;
     $("lora-strict").checked = strictMatch;
+    $("lora-allow-partial").checked = field("Allow partial LoRA matches") === "yes";
     $("lora-merge-algorithm").value = field("Merge algorithm") || "additive";
     $("lora-consensus-preset").value = field("Consensus preset") || "balanced";
     $("protect-token-refiner").checked = protectTokenRefiner;

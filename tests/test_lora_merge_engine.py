@@ -886,10 +886,14 @@ class LoraMergeEngineTests(unittest.TestCase):
                 "adaptive": False,
                 "dry_run": True,
                 "strict_matching": True,
+                # The partial-match safety gate would abort this run (100% of
+                # the diff file is unmatched); this test wants the report.
+                "allow_partial_unmatched": True,
             }))
 
             text = "".join(e.get("text", "") for e in events)
             self.assertIn("unmatched=1", text)
+            self.assertIn("did not match", text)
 
     def test_diff_patch_cumulative_when_applied_twice(self):
         """Apply same diff to original base twice via two separate LoRA entries.

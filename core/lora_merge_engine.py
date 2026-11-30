@@ -27,6 +27,13 @@ def _get_profile(arch: str):
             strategy_multiplier as strat_mult,
         )
         return is_preserved, classify, strat_mult
+    if arch == "MOSS Image":
+        from utils.moss_layer_profiles import (
+            classify_moss_key as classify,
+            is_moss_preserved_key as is_preserved,
+            strategy_multiplier as strat_mult,
+        )
+        return is_preserved, classify, strat_mult
     if arch == "Krea 2":
         from utils.krea2_layer_profiles import (
             classify_krea2_key as classify,
@@ -136,6 +143,8 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     decomposed_skipped = 0  # factorized LoKr (lokr_w1_a/b, lokr_w2_a/b) — reported, not merged
     unmatched = 0
     ambiguous = 0
+    duplicate_fanin_skipped = 0
+    lora_gate: List[Dict[str, Any]] = []
 
     for lora_spec in loras:
         lora_path = os.path.realpath(os.path.expanduser(lora_spec["path"]))
@@ -144,6 +153,11 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         lora_manifest = read_safetensors_manifest(lora_path)
         pairs = discover_lora_pairs(lora_manifest)
         diff_patches = discover_diff_patches(lora_manifest)
+        gate = {"lora": os.path.basename(lora_path), "pairs": len(pairs) + len(diff_patches), "unmatched": 0}
+        if gate["pairs"] == 0 and lora_manifest:
+            yield _log(f"WARNING: {os.path.basename(lora_path)}: no LoRA/LoKr/.diff pairs detected in "
+                       f"{len(lora_manifest)} tensors — this file contributes nothing to the merge.\n")
+        fanin_pending: List[Tuple[Any, Tuple[str, Tuple[int, int]]]] = []
         if merge_algorithm == "graviton":
             from core.graviton_adapter import validate_pairs
             validate_pairs(pairs)
@@ -185,13 +199,23 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     continue
                 candidates = [c for c in pair.target_candidates if c in base_keys]
                 if len(candidates) == 0:
+                    plan = _fused_qkv_plan(pair, base_keys, base_manifest)
+                    if plan:
+                        # Split q/k/v adapter onto a fused-qkv base checkpoint
+                        # (MOSS Image and similar): deferred until all direct
+                        # matches of this LoRA are known so duplicates with a
+                        # direct .qkv pair can be suppressed.
+                        fanin_pending.append((pair, plan))
+                        continue
                     unmatched += 1
+                    gate["unmatched"] += 1
                     reports.append(_report(pair.base_name, None, "unmatched", lora_path))
                     continue
                 if len(candidates) > 1:
                     ambiguous += 1
                     reports.append(_report(pair.base_name, None, "ambiguous", lora_path, candidates=candidates))
                     if strict:
+                        gate["unmatched"] += 1
                         continue
                 target_key = candidates[0]
                 if protect_token_refiner and is_token_refiner_key(target_key, architecture):
@@ -206,6 +230,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 delta_shape = _delta_shape(pair.down_shape, pair.up_shape, getattr(pair, "kind", "lora"))
                 if tuple(base_shape) != tuple(delta_shape):
                     unmatched += 1
+                    gate["unmatched"] += 1
                     reports.append(_report(pair.base_name, target_key, "shape_mismatch", lora_path, base_shape=base_shape, delta_shape=delta_shape))
                     continue
                 category = classify_key(target_key)
@@ -233,6 +258,53 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                                            category=category, strategy=lora_strategy, scale=scale, rank=pair.rank,
                                            kind=getattr(pair, "kind", "lora")))
 
+            if fanin_pending:
+                # A direct .qkv pair in the same LoRA already covers the fused
+                # tensor; applying split q/k/v fan-in on top would double-bake
+                # the attention update (kohya/musubi exports ship both).
+                direct_targets = {op["target_key"] for op in matched_ops
+                                  if op["lora_path"] == lora_path and not op.get("row_span")}
+                for pair, (target_key, row_span) in fanin_pending:
+                    if target_key in direct_targets:
+                        duplicate_fanin_skipped += 1
+                        reports.append(_report(pair.base_name, target_key, "skipped_duplicate_fanin", lora_path,
+                                               detail="a direct .qkv adapter pair in the same LoRA already targets this tensor"))
+                        continue
+                    if protect_token_refiner and is_token_refiner_key(target_key, architecture):
+                        token_refiner_skipped += 1
+                        reports.append(_report(pair.base_name, target_key, "skipped_token_refiner", lora_path))
+                        continue
+                    if is_preserved(target_key):
+                        skipped += 1
+                        reports.append(_report(pair.base_name, target_key, "skipped_preserve", lora_path))
+                        continue
+                    category = classify_key(target_key)
+                    raw_mult = 1.0 if turbo_complete else strat_mult(lora_strategy, category)
+                    scale = global_strength * lora_strength * raw_mult
+                    if raw_mult == 0.0:
+                        strategy_skipped += 1
+                        reports.append(_report(pair.base_name, target_key, "skipped_strategy", lora_path,
+                                               category=category, strategy=lora_strategy, mult=raw_mult))
+                    else:
+                        matched_ops.append({
+                            "lora_path": lora_path,
+                            "strategy": lora_strategy,
+                            "kind": "lora",
+                            "down_key": pair.down_key,
+                            "up_key": pair.up_key,
+                            "alpha_key": pair.alpha_key,
+                            "rank": pair.rank,
+                            "target_key": target_key,
+                            "category": category,
+                            "scale": scale,
+                            "row_span": row_span,
+                        })
+                        reports.append(_report(pair.base_name, target_key, "matched", lora_path,
+                                               category=category, strategy=lora_strategy, scale=scale,
+                                               rank=pair.rank, kind="lora", fused_qkv=True, row_span=list(row_span)))
+
+            lora_gate.append(gate)
+
             # Process .diff patches (direct additive deltas, ComfyUI format)
             for dp in diff_patches:
                 if dp.target_kind == 'buffer':
@@ -240,12 +312,14 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 dp_candidates = [c for c in dp.target_candidates if c in base_keys]
                 if len(dp_candidates) == 0:
                     unmatched += 1
+                    gate["unmatched"] += 1
                     reports.append(_report(dp.diff_key, None, "unmatched_diff", lora_path))
                     continue
                 if len(dp_candidates) > 1:
                     ambiguous += 1
                     reports.append(_report(dp.diff_key, None, "ambiguous_diff", lora_path, candidates=dp_candidates))
                     if strict:
+                        gate["unmatched"] += 1
                         continue
                 dp_target = dp_candidates[0]
                 if protect_token_refiner and is_token_refiner_key(dp_target, architecture):
@@ -259,6 +333,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 base_shape = base_manifest[dp_target].shape
                 if tuple(base_shape) != tuple(dp.diff_shape):
                     unmatched += 1
+                    gate["unmatched"] += 1
                     reports.append(_report(dp.diff_key, dp_target, "shape_mismatch_diff", lora_path, base_shape=base_shape, diff_shape=dp.diff_shape))
                     continue
                 matched_ops.append({
@@ -271,6 +346,27 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     "is_diff": True,
                 })
                 reports.append(_report(dp.diff_key, dp_target, "matched_diff", lora_path, scale=global_strength * lora_strength))
+
+    # Partial-match safety gate: a LoRA whose keys mostly miss the base is
+    # almost always a format/architecture mismatch (e.g. split q/k/v adapter
+    # against a fused-qkv checkpoint with an unsupporting profile). Silently
+    # baking half a LoRA produces a plausible-looking but broken checkpoint,
+    # so fail unless the user explicitly opts into partial merges.
+    allow_partial = bool(payload.get("allow_partial_unmatched", False))
+    for stat in lora_gate:
+        if not stat["pairs"]:
+            continue
+        ratio = stat["unmatched"] / stat["pairs"]
+        if stat["unmatched"]:
+            yield _log(f"WARNING: {stat['lora']}: {stat['unmatched']}/{stat['pairs']} adapter pairs did not match "
+                       f"the base checkpoint ({ratio:.0%}); the baked result will be missing those contributions.\n")
+        if ratio >= 0.5 and not allow_partial:
+            raise ValueError(
+                f"{stat['lora']}: {stat['unmatched']} of {stat['pairs']} adapter pairs are unmatched "
+                f"({ratio:.0%} of this LoRA would be silently dropped). Verify the architecture selection and "
+                f"the LoRA file (e.g. split q/k/v adapters need a profile with fused-QKV fan-in), or enable "
+                f"'Allow partial LoRA matches' to merge anyway."
+            )
 
     # Built-in Krea 2 unchain: negate txtfusion.projector.weight positions 8–10
     if krea2_unchain and architecture == "Krea 2":
@@ -312,7 +408,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     if dry_run:
         # Build per-LoRA summary for dry run (computed but not yet displayed)
         from collections import Counter, defaultdict
-        lora_stats = defaultdict(lambda: {"matched": 0, "skipped_preserve": 0, "skipped_strategy": 0, "skipped_decomposed": 0, "skipped_token_refiner": 0, "unmatched": 0, "categories": Counter()})
+        lora_stats = defaultdict(lambda: {"matched": 0, "skipped_preserve": 0, "skipped_strategy": 0, "skipped_decomposed": 0, "skipped_token_refiner": 0, "skipped_duplicate_fanin": 0, "unmatched": 0, "categories": Counter()})
         unmatched_by_lora = defaultdict(list)
         for rpt in reports:
             ln = rpt["lora"]
@@ -328,13 +424,16 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 lora_stats[ln]["skipped_strategy"] += 1
             elif st == "skipped_decomposed":
                 lora_stats[ln]["skipped_decomposed"] += 1
+            elif st == "skipped_duplicate_fanin":
+                lora_stats[ln]["skipped_duplicate_fanin"] += 1
             else:
                 lora_stats[ln]["unmatched"] += 1
                 unmatched_by_lora[ln].append(rpt["base_name"])
 
         summary = {}
         for ln, st in lora_stats.items():
-            total_skipped = st["skipped_preserve"] + st["skipped_strategy"] + st["skipped_decomposed"] + st["skipped_token_refiner"]
+            total_skipped = (st["skipped_preserve"] + st["skipped_strategy"] + st["skipped_decomposed"]
+                             + st["skipped_token_refiner"] + st["skipped_duplicate_fanin"])
             summary[ln] = {
                 "matched": st["matched"],
                 "skipped": total_skipped,
@@ -343,6 +442,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     "preserve": st["skipped_preserve"],
                     "strategy": st["skipped_strategy"],
                     "decomposed": st["skipped_decomposed"],
+                    "duplicate_fanin": st["skipped_duplicate_fanin"],
                 },
                 "unmatched": st["unmatched"],
                 "categories": dict(st["categories"]),
@@ -360,7 +460,9 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         yield _log(
             f"Dry run summary: matched={len(matched_ops)} "
             f"skipped_token_refiner={token_refiner_skipped} skipped_preserve={skipped} skipped_strategy={strategy_skipped} "
-            f"skipped_decomposed={decomposed_skipped} unmatched={unmatched} ambiguous={ambiguous}\n"
+            f"skipped_decomposed={decomposed_skipped} unmatched={unmatched} ambiguous={ambiguous} "
+            f"fused_qkv_fanin={sum(1 for op in matched_ops if op.get('row_span'))} "
+            f"duplicate_fanin_skipped={duplicate_fanin_skipped}\n"
         )
         yield _status("Dry run complete")
         yield {"type": "done", "status": "dry-run complete"}
@@ -452,6 +554,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                                     global_strength, adaptive, matched_ops,
                                     skipped, unmatched, ambiguous, device_summary, merge_summary,
                                     strategy_skipped, decomposed_skipped, token_refiner_skipped,
+                                    duplicate_fanin_skipped,
                                     render_only=True)
         recipe_path = spool.publish(meta, recipe_text)
 
@@ -480,7 +583,9 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     yield _log(
         f"Merge report: matched={len(matched_ops)} "
         f"skipped_token_refiner={token_refiner_skipped} skipped_preserve={skipped} skipped_strategy={strategy_skipped} "
-        f"skipped_decomposed={decomposed_skipped} unmatched={unmatched} ambiguous={ambiguous}\n"
+        f"skipped_decomposed={decomposed_skipped} unmatched={unmatched} ambiguous={ambiguous} "
+        f"fused_qkv_fanin={sum(1 for op in matched_ops if op.get('row_span'))} "
+        f"duplicate_fanin_skipped={duplicate_fanin_skipped}\n"
     )
 
     yield _status("LoRA merge complete")
@@ -677,6 +782,54 @@ def _delta_shape(down_shape: Tuple[int, ...], up_shape: Tuple[int, ...], kind: s
     return up_shape[:-1] + down_shape[1:]
 
 
+_QKV_SLOT = {"q": 0, "k": 1, "v": 2}
+
+
+def _fused_qkv_plan(pair, base_keys, base_manifest):
+    """Map a split q/k/v adapter pair onto a fused ``*.qkv`` base tensor.
+
+    Returns ``(fused_target_key, (row_start, row_end))`` or None. Only plain
+    rank-r LoRA pairs qualify, the fused matrix must be exactly three equal
+    row slots (uniform MHA: q|k|v concatenation, as in MOSS Image), and the
+    column counts must match.
+    """
+    if getattr(pair, "kind", "lora") != "lora":
+        return None
+    for cand in pair.target_candidates:
+        if not cand.endswith(".weight"):
+            continue
+        stem = cand[: -len(".weight")]
+        leaf = stem.rsplit(".", 1)[-1]
+        if leaf not in _QKV_SLOT:
+            continue
+        fused = stem[: len(stem) - len(leaf) - 1] + ".qkv.weight"
+        if fused not in base_keys:
+            continue
+        target_shape = tuple(base_manifest[fused].shape)
+        delta = _delta_shape(pair.down_shape, pair.up_shape, "lora")
+        if len(target_shape) != 2 or len(delta) != 2:
+            continue
+        rows, cols = delta
+        if cols != target_shape[1] or target_shape[0] != 3 * rows:
+            continue
+        slot = _QKV_SLOT[leaf]
+        return fused, (slot * rows, (slot + 1) * rows)
+    return None
+
+
+def _delta_for_op(op: Dict[str, Any], down: torch.Tensor, up: torch.Tensor,
+                  target_shape: Tuple[int, ...], kind: str = "lora") -> torch.Tensor:
+    """Compute a scaled-patch delta: for fused-QKV fan-in ops the (small)
+    up factor is zero-padded to the fused row count so every merge path
+    (CPU/CUDA/consensus/graviton) keeps using the plain full-shape math."""
+    span = op.get("row_span")
+    if span and (up.shape[0], down.shape[1]) != tuple(target_shape[:2]):
+        padded = torch.zeros(target_shape[0], up.shape[1], dtype=up.dtype, device=up.device)
+        padded[span[0]:span[1]] = up
+        up = padded
+    return _compute_delta(down, up, tuple(target_shape), kind)
+
+
 def _compute_delta(down: torch.Tensor, up: torch.Tensor, target_shape: Tuple[int, ...], kind: str = "lora") -> torch.Tensor:
     if down.ndim == 2 and up.ndim == 2:
         if kind == "lokr":
@@ -714,7 +867,7 @@ def _merge_target_cpu(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handle
             down = lf.get_tensor(op["down_key"]).to(torch.float32)
             up = lf.get_tensor(op["up_key"]).to(torch.float32)
             kind = op.get("kind", "lora")
-            delta = _compute_delta(down, up, tuple(merged.shape), kind)
+            delta = _delta_for_op(op, down, up, merged.shape, kind)
             scale = op["scale"] * _alpha_scale(lf, op["alpha_key"], op["rank"], kind)
             if adaptive:
                 scale *= _adaptive_multiplier(merged, delta)
@@ -743,7 +896,7 @@ def _merge_target_cuda(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handl
                 down = lf.get_tensor(op["down_key"]).to(device=device, dtype=torch.float32)
                 up = lf.get_tensor(op["up_key"]).to(device=device, dtype=torch.float32)
                 kind = op.get("kind", "lora")
-                delta = _compute_delta(down, up, target_shape, kind)
+                delta = _delta_for_op(op, down, up, target_shape, kind)
                 scale = op["scale"] * _alpha_scale(lf, op["alpha_key"], op["rank"], kind)
                 if adaptive:
                     scale *= _adaptive_multiplier(merged, delta)
@@ -762,7 +915,7 @@ def _materialize_effective_delta(op: Dict[str, Any], lora_handles: Dict[str, Any
     down = lf.get_tensor(op["down_key"]).to(device=device, dtype=torch.float32)
     up = lf.get_tensor(op["up_key"]).to(device=device, dtype=torch.float32)
     kind = op.get("kind", "lora")
-    delta = _compute_delta(down, up, target_shape, kind)
+    delta = _delta_for_op(op, down, up, target_shape, kind)
     return delta * op["scale"] * _alpha_scale(lf, op["alpha_key"], op["rank"], kind)
 
 
@@ -780,7 +933,17 @@ def _merge_target_consensus(base: torch.Tensor, ops: List[Dict[str, Any]], lora_
                 delta = handle.get_slice(op['diff_key'])[start:end].to(device=device, dtype=torch.float32) * op['scale']
             else:
                 kind = op.get('kind', 'lora')
-                delta = factor_delta_rows(handle, op['down_key'], op['up_key'], start, end, kind, device)
+                span = op.get('row_span')
+                if span:
+                    rows = torch.zeros((end - start,) + tuple(base.shape[1:]), device=device, dtype=torch.float32)
+                    lo, hi = max(start, span[0]), min(end, span[1])
+                    if hi > lo:
+                        rows[lo - start:hi - start] = factor_delta_rows(
+                            handle, op['down_key'], op['up_key'], lo - span[0], hi - span[0], kind, device
+                        ).reshape((hi - lo,) + tuple(base.shape[1:]))
+                    delta = rows
+                else:
+                    delta = factor_delta_rows(handle, op['down_key'], op['up_key'], start, end, kind, device)
                 delta *= op['scale'] * _alpha_scale(handle, op['alpha_key'], op['rank'], kind)
             deltas.append(delta.reshape(end-start, -1))
         merged_delta = deltas[0] if len(deltas) == 1 else merge_consensus_rows(torch.stack(deltas), settings)
@@ -867,6 +1030,7 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
                   strategy_skipped: int = 0,
                   decomposed_skipped: int = 0,
                   token_refiner_skipped: int = 0,
+                  duplicate_fanin_skipped: int = 0,
                   *, render_only: bool = False) -> str:
     """Write a human-readable merge recipe .txt next to the checkpoint."""
     import datetime
@@ -896,6 +1060,7 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
         f"Adaptive scaling:  {'yes' if adaptive else 'no'}",
         f"Dry run first:     {'yes' if dry_run else 'no'}",
         f"Strict matching:   {'yes' if strict else 'no'}",
+        f"Allow partial LoRA matches: {'yes' if payload.get('allow_partial_unmatched') else 'no'}",
         f"Krea2 unchain:     {'yes' if krea2_unchain else 'no'}",
         f"Protect Token Refiner: {'yes' if payload.get('protect_token_refiner', False) else 'no'}",
         f"H3 Turbo complete: {'yes' if payload.get('h3_turbo_complete', False) else 'no'}",
@@ -928,6 +1093,8 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
         f"  Skipped (LoKr factorized): {decomposed_skipped}",
         f"  Unmatched:        {unmatched}",
         f"  Ambiguous:        {ambiguous}",
+        f"  Fused-QKV fan-in pairs: {sum(1 for op in matched_ops if op.get('row_span'))}",
+        f"  Duplicate fan-in skipped: {duplicate_fanin_skipped}",
         "",
     ])
 
