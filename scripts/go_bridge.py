@@ -363,6 +363,13 @@ def cmd_moss_lora_convert(args):
         _emit(event)
 
 
+def cmd_lora_normalize(args):
+    from core.lora_normalize_engine import run_lora_normalize
+    payload = _load_payload(args)
+    for event in run_lora_normalize(payload):
+        _emit(event)
+
+
 def cmd_lora_merge(args):
     ensure_dirs()
     payload = _load_payload(args)
@@ -486,6 +493,10 @@ def main():
     p = sub.add_parser("moss-lora-convert", help="Normalize MOSS Image LoRAs (split q/k/v, kohya, PEFT-named) into one fused-QKV standard format.")
     p.add_argument("--json", required=True)
     p.set_defaults(func=cmd_moss_lora_convert)
+
+    p = sub.add_parser("lora-normalize", help="Standardize WAN/LTX/Krea/H3 LoRAs: canonical keys, alpha folding, LoKr materialization, optional diff/LoKr SVD.")
+    p.add_argument("--json", required=True)
+    p.set_defaults(func=cmd_lora_normalize)
 
     p = sub.add_parser("lora-merge")
     p.add_argument("--json")

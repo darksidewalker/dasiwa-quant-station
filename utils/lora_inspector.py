@@ -229,10 +229,24 @@ def _infer_rank(down_shape: Tuple[int, ...], up_shape: Tuple[int, ...]) -> int:
 
 def _target_candidates(base: str) -> List[str]:
     bases = [base]
+    # Mixed prefixes like `diffusion_model.lora_unet_audio_patch_proj`: map
+    # the kohya-style tail through the same naming tables.
+    if base.startswith("diffusion_model.lora_unet_"):
+        bases.extend(_target_candidates(base[len("diffusion_model."):])[1:])
     krea_block_match = re.fullmatch(r"lora_unet_(blocks_\d+)_(attn|mlp)_(gate|wk|wo|wq|wv|down|up)", base)
     if krea_block_match:
         block, family, leaf = krea_block_match.groups()
         bases.append(f"{block.replace('_', '.')}.{family}.{leaf}")
+    # WAN 2.2 kohya exports: lora_unet_blocks_0_self_attn_q -> blocks.0.self_attn.q
+    # and the two-layer MLP leaves ffn_0 / ffn_2.
+    wan_block_match = re.fullmatch(r"lora_unet_blocks_(\d+)_(self_attn|cross_attn)_(q|k|v|o)", base)
+    if wan_block_match:
+        block, fam, leaf = wan_block_match.groups()
+        bases.append(f"blocks.{block}.{fam}.{leaf}")
+    wan_ffn_match = re.fullmatch(r"lora_unet_blocks_(\d+)_ffn_(0|2)", base)
+    if wan_ffn_match:
+        block, leaf = wan_ffn_match.groups()
+        bases.append(f"blocks.{block}.ffn.{leaf}")
     # MiniMax H3 (and similar DiT) checkpoints use underscored block keys whose
     # leaves are out_proj / qkv_proj / fc1 / fc2 (Krea leaves above do NOT cover
     # these). E.g. lora_unet_blocks_0_mlp_fc1 -> blocks.0.mlp.fc1.
@@ -253,7 +267,15 @@ def _target_candidates(base: str) -> List[str]:
     if moss_block_match:
         block, leaf = moss_block_match.groups()
         bases.append(f"layers.{block}.proj.{leaf}")
-    krea_simple_match = re.fullmatch(r"lora_unet_(first|last_linear|tmlp_\d+|tproj_\d+|txtmlp_\d+|txtfusion_projector)", base)
+    # MiniMax H3 simple leaves: lora_unet_audio_patch_proj -> audio_patch_proj,
+    # lora_unet_final_layer_audio_out -> final_layer.audio_out, etc.
+    h3_simple_match = re.fullmatch(r"lora_unet_(audio_patch_proj|adaln_t_table|adaln_linear|token_refiner)", base)
+    if h3_simple_match:
+        bases.append(h3_simple_match.group(1))
+    h3_final_match = re.fullmatch(r"lora_unet_final_layer_(\w+)", base)
+    if h3_final_match:
+        bases.append(f"final_layer.{h3_final_match.group(1)}")
+    krea_simple_match = re.fullmatch(r"lora_unet_(first|last_linear|tmlp_\d+|tproj_\d+|txtmlp_\d+|txtfusion_projector)(?:_weight)?", base)
     if krea_simple_match:
         name = krea_simple_match.group(1)
         name = name.replace("last_linear", "last.linear").replace("txtfusion_projector", "txtfusion.projector")
@@ -271,6 +293,10 @@ def _target_candidates(base: str) -> List[str]:
         # Krea 2 base checkpoints use bare keys like blocks.X.attn.gate.weight
         bare = base[len("diffusion_model."):]
         bases.append(bare)
+    if base.startswith("base_model.model."):
+        # Generic PEFT prefix (blocks/transformer_blocks/diffusion_model…):
+        # base_model.model.blocks.2.attn.qkv_proj -> blocks.2.attn.qkv_proj
+        bases.append(base[len("base_model.model."):])
     if base.startswith("base_model.model.transformer_blocks."):
         bases.append(base.replace("base_model.model.transformer_blocks.", "model.diffusion_model.transformer_blocks.", 1))
     if base.startswith("base_model.model.diffusion_model."):

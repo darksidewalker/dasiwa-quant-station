@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.xx-lora-normalize (unreleased, uncommitted)
+
+- **LoRA Normalize (all architectures)**: new generic standardizer `core/lora_normalize_engine.py` (bridge `lora-normalize`, API `POST /api/lora/normalize`) for WAN 2.2 / LTX-2.3 / Krea 2 / MiniMax H3 (MOSS keeps its dedicated fused-QKV converter). Canonicalizes kohya `lora_unet_*`, PEFT `lora_A.<adapter>.weight`, `base_model.model.` / `diffusion_model.` prefixes and mixed prefix combos into the checkpoint's own key convention; folds per-tensor alpha into the B factor (output carries no alpha keys); maps more kohya leaves (WAN self/cross_attn + ffn.0/2, Krea `first/tmlp.N/tproj.N/txtmlp.N`, H3 `audio_patch_proj/final_layer.*`).
+- **Type materialization**: factorized LoKr (`lokr_w1_a/b`, `lokr_w2_a/b`) is now materialized into direct LoKr (`w = B@A`, same orientation the ComfyUI-parity kron merge uses) — previously reported-but-unsupported. Optional energy-driven SVD conversions `diff_to_lora_energy` and `lokr_to_lora_energy` (lossy, reported). t2-remixed LoKr stays explicitly unsupported (refused, not silently renamed).
+- Library sweep: 69 real LoRAs across the Krea2/WAN22/MiniMaxH3/LTX2 folders dry-run normalize; 67 fully clean, 1 drops 4 conditioning-bridge tensors with an explicit warning, 1 standalone conditioning module rejected as designed.
+- Tests: `tests/test_lora_normalize_engine.py` (6) incl. bake-equivalence (kohya-original vs normalized = identical checkpoint delta) and LoKr factorization; 380 passed, go test ok.
+
 ## 2026.12.xx-moss-merge (unreleased, uncommitted)
 
 - **MOSS Image is now a first-class LoRA merge architecture.** Auto-detection markers (`layers.N.proj.qkv/ffn_up_gate`, `video_embedder`, `final_linear_video`, `shared_block_modulation`), preserve table, Balanced/Attention/Feed-forward strategy presets, architecture dropdown entry, and verified against `mossImage_sft_bf16.safetensors` (379 tensors).
