@@ -84,6 +84,7 @@ func NewServer() (*Server, error) {
 	mux.HandleFunc("POST /api/h3/prune", s.handleH3Prune)
 	mux.HandleFunc("POST /api/h3/adapter-convert", s.handleH3AdapterConvert)
 	mux.HandleFunc("POST /api/h3/diffusers-lora", s.handleH3DiffusersLora)
+	mux.HandleFunc("POST /api/moss/convert-lora", s.handleMossLoraConvert)
 	mux.HandleFunc("POST /api/update", s.handleUpdate)
 	mux.HandleFunc("POST /api/memory/clean", s.handleMemoryClean)
 	mux.HandleFunc("GET /api/jobs/{id}/events", s.handleJobEvents)
@@ -720,6 +721,65 @@ func (s *Server) runH3Command(ctx context.Context, cmd *exec.Cmd, job *Job, outp
 		}
 	}
 	return err
+}
+
+type MossLoraConvertRequest struct {
+	InputPath   string  `json:"input_path"`
+	OutputPath  string  `json:"output_path"`
+	OutputDir   string  `json:"output_dir"`
+	OutputName  string  `json:"output_name"`
+	SvdEnergy   float64 `json:"svd_energy"`
+	SvdMaxRank  int     `json:"svd_max_rank"`
+	MergeDevice string  `json:"merge_device"`
+	CUDADevice  string  `json:"cuda_device"`
+	DryRun      bool    `json:"dry_run"`
+}
+
+func (s *Server) handleMossLoraConvert(w http.ResponseWriter, r *http.Request) {
+	var req MossLoraConvertRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.InputPath == "" {
+		writeError(w, http.StatusBadRequest, "input_path is required")
+		return
+	}
+	if req.SvdEnergy < 0 || req.SvdEnergy > 1 || req.SvdMaxRank < 0 {
+		writeError(w, http.StatusBadRequest, "svd_energy must be in [0,1] (0 = exact stacking) and svd_max_rank >= 0")
+		return
+	}
+	req.InputPath = cleanPath(req.InputPath, s.modelsDir)
+	if req.OutputDir == "" {
+		req.OutputDir = filepath.Dir(req.InputPath)
+	}
+	req.OutputDir = cleanPath(req.OutputDir, filepath.Dir(req.InputPath))
+	if req.OutputPath != "" {
+		req.OutputPath = cleanPath(req.OutputPath, req.OutputDir)
+	}
+	id := newID()
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &Job{ID: id, CreatedAt: time.Now(), Events: make(chan Event, 512), cancel: cancel, Status: "starting moss-lora-convert"}
+	s.jobs.Add(job)
+	go func() {
+		defer close(job.Events)
+		payload, _ := json.Marshal(req)
+		cmd := exec.CommandContext(ctx, s.python, filepath.Join(s.rootDir, "scripts", "go_bridge.py"), "moss-lora-convert", "--json", string(payload))
+		cmd.Dir = s.rootDir
+		cmd.Env = s.commandEnv()
+		if err := s.runH3Command(ctx, cmd, job, req.OutputDir, req.OutputPath); err != nil {
+			status := "failed"
+			if ctx.Err() != nil {
+				status = "stopped"
+			}
+			job.setStatus(status)
+			job.Emit(Event{Type: "error", Text: err.Error()})
+			job.Emit(Event{Type: "done", Status: status})
+			return
+		}
+		job.setStatus("finished")
+	}()
+	writeJSON(w, map[string]string{"job_id": id})
 }
 
 func (s *Server) handleH3Prune(w http.ResponseWriter, r *http.Request) { s.handleH3(w, r, "h3-prune") }
