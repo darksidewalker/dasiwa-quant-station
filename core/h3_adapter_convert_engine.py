@@ -5,7 +5,7 @@ from safetensors import safe_open
 from core.h3_device import H3DevicePolicy
 from core.h3_curve import recover_gauge, finite, TIME_KEYS
 from core.h3_prune_engine import require_h3, event, numeric_recipe
-from core.safetensors_stream import TensorSpool, destination, read_header
+from core.safetensors_stream import TensorSpool, destination, name_suffix, read_header
 from utils.lora_inspector import read_safetensors_manifest, discover_lora_pairs, discover_diff_patches
 
 
@@ -18,7 +18,7 @@ def normalize(key):
 def run_h3_adapter_convert(payload):
     require_h3(payload)
     base, target, adapter = [os.path.realpath(os.path.expanduser(payload[k])) for k in ('base_path', 'pruned_target_path', 'adapter_path')]
-    output = destination(payload, 'minimax_h3_pruned_adapter.safetensors', (base, target, adapter))
+    output = destination(payload, name_suffix(adapter, 'gauge'), (base, target, adapter))
     header, data_start = read_header(adapter)
     manifest = read_safetensors_manifest(adapter)
     source_manifest = {normalize(k): v for k, v in read_safetensors_manifest(base).items()}

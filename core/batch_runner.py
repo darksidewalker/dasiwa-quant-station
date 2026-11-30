@@ -21,7 +21,7 @@ def _base_name(path: str) -> str:
 
 
 def run_batch(engine: Callable[[Dict[str, Any]], Iterable[Dict[str, Any]]],
-              payload: Dict[str, Any], suffix: str = "normalized") -> Iterator[Dict[str, Any]]:
+              payload: Dict[str, Any], suffix: str = "norm") -> Iterator[Dict[str, Any]]:
     if "input_paths" in payload:
         raw_inputs = payload.get("input_paths") or []
     else:
@@ -29,16 +29,15 @@ def run_batch(engine: Callable[[Dict[str, Any]], Iterable[Dict[str, Any]]],
     inputs = [str(p) for p in raw_inputs if str(p).strip()]
     if not inputs:
         raise ValueError("input_path/input_paths must contain at least one file")
-    multi = len(inputs) > 1
     done = failed = 0
     for index, path in enumerate(inputs):
         item_payload = dict(payload)
         item_payload.pop("input_paths", None)
         item_payload["input_path"] = path
-        if multi:
-            # A single shared output name cannot serve several inputs; name each
-            # output after its input, honoring output_dir when provided.
-            item_payload.pop("output_path", None)
+        # Outputs keep the adapter's own name plus a short suffix naming what
+        # was done (…_norm / …_fused), written next to the input. An explicit
+        # output_path/output_name in the payload still overrides.
+        if not (item_payload.get("output_path") or item_payload.get("output_name")):
             stem = os.path.splitext(os.path.basename(path))[0]
             item_payload["output_name"] = f"{stem}_{suffix}.safetensors"
         yield {"type": "item_start", "data": {

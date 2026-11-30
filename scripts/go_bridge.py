@@ -360,7 +360,7 @@ def cmd_moss_lora_convert(args):
     from core.moss_lora_convert_engine import run_moss_lora_convert
     from core.batch_runner import run_batch
     payload = _load_payload(args)
-    for event in run_batch(run_moss_lora_convert, payload, suffix="moss_fused"):
+    for event in run_batch(run_moss_lora_convert, payload, suffix="fused"):
         _emit(event)
 
 
@@ -368,7 +368,7 @@ def cmd_lora_normalize(args):
     from core.lora_normalize_engine import run_lora_normalize
     from core.batch_runner import run_batch
     payload = _load_payload(args)
-    for event in run_batch(run_lora_normalize, payload, suffix="normalized"):
+    for event in run_batch(run_lora_normalize, payload, suffix="norm"):
         _emit(event)
 
 

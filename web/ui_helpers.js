@@ -21,7 +21,7 @@
     "h3-prune": ["source", "architecture", "output-name", "dry-run"],
     "h3-adapter-convert": ["source", "architecture", "output-name", "dry-run"],
     "h3-diffusers-lora": ["architecture", "output-name", "dry-run"],
-    normalize: ["architecture", "output-name", "dry-run"],
+    normalize: ["architecture", "dry-run"],
     model: ["source", "architecture", "output-name", "full-checkpoint", "dry-run", "watermark", "preserve-metadata"],
   });
 

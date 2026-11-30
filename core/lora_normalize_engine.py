@@ -24,7 +24,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from core.safetensors_stream import destination
+from core.safetensors_stream import destination, name_suffix
 from utils.lora_inspector import discover_diff_patches, discover_lora_pairs, read_safetensors_manifest
 
 # Canonical target-key conventions per supported architecture. `weak`
@@ -229,7 +229,7 @@ def run_lora_normalize(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         yield _log("Nothing mapped; no output written.\n")
         yield {"type": "done", "status": "no matches"}
         return
-    output_path = destination(dict(payload, output_path=output_path), 'lora_normalized.safetensors', [input_path])
+    output_path = destination(dict(payload, output_path=output_path), name_suffix(input_path, 'norm'), [input_path])
     save_file(out_tensors, output_path, metadata={"lora_normalize": json.dumps({
         "source": os.path.basename(input_path), "architecture": architecture,
         "diff_to_lora_energy": diff_energy, "lokr_to_lora_energy": lokr_to_lora_energy,

@@ -195,7 +195,7 @@ Any mode's current settings can be captured with **+ Queue** next to the Start b
 
 The queue keeps running on the server while the page is closed; reopening the app restores the count and re-attaches the live console of the running item.
 
-**Normalize LoRA** additionally accepts multiple adapters in one run: pick several files with checkboxes/Select All, and one batch normalizes them all, writing `<adapter>_normalized.safetensors` next to each input and showing a per-item ✓/✗ report in the side panel (click a row to replay that item's log).
+**Normalize LoRA** additionally accepts multiple adapters in one run: pick several files with checkboxes/Select All, and one batch normalizes them all. Outputs keep the adapter's own name plus a short suffix naming what was done (`…_norm.safetensors`, `…_fused.safetensors` for MOSS) next to each input, and the panel shows a per-item ✓/✗ report (click a row to replay that item's log).
 
 ## LoRA Merge Workflow
 

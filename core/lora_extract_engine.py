@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 import torch
 from safetensors import safe_open
 from contextlib import nullcontext
-from core.safetensors_stream import TensorSpool, destination
+from core.safetensors_stream import TensorSpool, destination, name_suffix
 
 from core.h3_curve import recover_gauge, finite
 from utils.arch_detector import verify_architecture_match
@@ -173,7 +173,8 @@ def run_lora_extract(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     payload = dict(payload)
     payload["recipe"] = recipe
     payload["output_mode"] = output_mode
-    default_name = "minimax_h3_extracted_lora.safetensors" if recipe.startswith("h3_") else "checkpoint_delta_lora.safetensors"
+    # Default output keeps the modified checkpoint's name plus a short verb.
+    default_name = name_suffix(merged_path, "extract")
     output_path = destination(payload, default_name, (base_path, merged_path))
     energy = float(payload.get("frobenius_energy", 0.99))
     min_rank = int(payload.get("min_rank", 1))

@@ -17,7 +17,7 @@ from safetensors import safe_open
 
 from core.adapter_factorization import factorize_additive_lora
 from core.h3_prune_engine import event
-from core.safetensors_stream import TensorSpool, destination, read_header
+from core.safetensors_stream import TensorSpool, destination, name_suffix, read_header
 from utils.lora_inspector import discover_lora_pairs, read_safetensors_manifest
 
 QKV = ('attn.to_q', 'attn.to_k', 'attn.to_v')
@@ -170,7 +170,7 @@ def run_h3_diffusers_lora(payload):
     if representation not in {'exact', 'svd'} or not 0 < energy <= 1 or max_rank < 0:
         raise ValueError('representation must be exact or svd, energy in (0, 1], max_rank >= 0')
     dry = bool(payload.get('dry_run', False))
-    output = '' if dry else destination(payload, 'minimax_h3_native_lora.safetensors', [p for p in (lora, checkpoint, curve) if p])
+    output = '' if dry else destination(payload, name_suffix(lora, 'h3'), [p for p in (lora, checkpoint, curve) if p])
     shapes = native_shapes(checkpoint) if checkpoint else None
     layout, errors, skipped = plan(lora, curve, shapes)
     families = Counter(family(t) for t in layout)

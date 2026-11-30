@@ -5,7 +5,7 @@ import torch
 from safetensors import safe_open
 from core.h3_device import H3DevicePolicy
 from core.h3_curve import TIME_KEYS, inspect_h3_variant, recover_gauge, finite, time_curve, table_sha256, relative_error, interpolate_table
-from core.safetensors_stream import TensorSpool, destination, read_header
+from core.safetensors_stream import TensorSpool, destination, name_suffix, read_header
 
 
 def event(kind,text='',status=''):
@@ -35,7 +35,7 @@ def run_h3_prune(payload):
     base=os.path.realpath(os.path.expanduser(payload['base_path']))
     reference=payload.get('reference_path')
     inputs=[base]+([reference] if reference else [])
-    out=destination(payload,'minimax_h3_pruned.safetensors',inputs)
+    out=destination(payload,name_suffix(base,'pruned'),inputs)
     header,start=read_header(base)
     variant=inspect_h3_variant(base)
     if variant['variant']!='full': raise ValueError('Pruning requires an original full floating H3 checkpoint')

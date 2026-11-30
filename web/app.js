@@ -405,17 +405,21 @@ function baseName(path) {
   return String(path || "").split("/").filter(Boolean).pop() || String(path || "");
 }
 
+function stemName(path) {
+  return baseName(path).replace(/\.safetensors$/i, "");
+}
+
 function queueLabel(mode, body) {
   switch (mode) {
     case "quantize": return `Quantize ${body.model_name} (${(body.formats || []).join(", ")})`;
     case "lora-merge": return `Bake ${body.loras.length} adapter(s) → ${body.model_name}`;
     case "lora-compose": return `Compose ${body.loras.length} adapters → ${body.model_name}`;
-    case "lora-extract": return `Extract (${body.recipe}) ${baseName(body.base_path)} → ${body.model_name}`;
+    case "lora-extract": return `Extract (${body.recipe}) ${baseName(body.base_path)} → ${body.model_name || `${stemName(body.merged_path)}_extract`}`;
     case "lora-normalize": return `Normalize ${(body.input_paths || [body.input_path]).length} adapter(s)`;
     case "moss-lora-convert": return `MOSS→fused ${(body.input_paths || [body.input_path]).length} adapter(s)`;
     case "model-merge": return `Model merge → ${body.model_name}`;
-    case "h3-prune": return `H3 prune → ${body.model_name}`;
-    case "h3-adapter-convert": return `H3 adapter convert → ${body.model_name}`;
+    case "h3-prune": return `H3 prune → ${body.model_name || `${stemName(body.base_path)}_pruned`}`;
+    case "h3-adapter-convert": return `H3 adapter convert → ${body.model_name || `${stemName(body.adapter_path)}_gauge`}`;
     case "h3-diffusers-lora": return `Diffusers→H3 ${baseName(body.adapter_path)}`;
     default: return mode;
   }
@@ -1626,10 +1630,10 @@ async function updateNormalizeVisibility() {
   const moss = state.architecture === "MOSS Image";
   if (moss) {
     $("norm-diff-energy-label").style.display = "none";
-    note.textContent = "MOSS Image: split q/k/v LoRAs are stacked into the checkpoint's fused QKV exactly (no approximation). SVD re-rank is optional.";
+    note.textContent = "MOSS Image: split q/k/v LoRAs are stacked into the checkpoint's fused QKV exactly (no approximation). SVD re-rank is optional. Output: the original file name plus _fused next to each input.";
   } else {
     $("norm-diff-energy-label").style.display = "";
-    note.textContent = "Architecture is auto-detected from the adapter when the Architecture field is left unset. Key canonicalization, alpha folding and factorized LoKr materialization are lossless; SVD conversions are opt-in and reported.";
+    note.textContent = "Architecture is auto-detected from the adapter when the Architecture field is left unset. Key canonicalization, alpha folding and factorized LoKr materialization are lossless; SVD conversions are opt-in and reported. Output: the original file name plus _norm next to each input.";
   }
 }
 
@@ -2161,7 +2165,6 @@ async function startH3Workflow() {
   if (!diffusers && !state.sourcePath) return log("Select the full floating source checkpoint.\n");
   if (converting && (!state.h3TargetPath || !state.h3AdapterPath)) return log("Select the exact pruned target and full adapter.\n");
   if (!converting && !diffusers && fold === "reference" && !state.h3ReferencePath) return log("Select a compatible pruned reference.\n");
-  if (!$("mm-dry-run").checked && !$("model-name").value) return log("Enter a Display & Output Name.\n");
   const destination = {
     output_name: $("model-name").value, architecture: state.architecture, dry_run: $("mm-dry-run").checked,
     output_dir: state.outputDir || state.config?.output_dir || "",
@@ -2288,7 +2291,6 @@ async function startLoraNormalize() {
     output_dir: "",
     dry_run: dryRun,
   };
-  if (state.normLoras.length === 1 && $("model-name").value) body.output_name = `${$("model-name").value}.safetensors`;
   let route;
   if (moss) {
     route = "/api/moss/convert-lora";
@@ -2309,7 +2311,6 @@ async function startLoraExtract() {
   if (recipe !== "generic" && state.architecture !== "MiniMax H3") return log("MiniMax H3 extraction recipes require the MiniMax H3 architecture.\n");
   if (!state.sourcePath || !state.extractMergedPath) return log("Select the base and modified checkpoints.\n");
   if (recipe === "h3_pruned" && !state.extractPrunedPath) return log("Select the target pruned checkpoint for the MiniMax H3 pruned recipe.\n");
-  if (!$("model-name").value && !$("mm-dry-run").checked) return log("Enter a Display & Output Name.\n");
   const limitBlocks = $("extract-block-filter").checked;
   if (limitBlocks && state.extractScannedPath !== state.sourcePath) return log("Wait for base block scan before extracting.\n");
   if (limitBlocks && !state.extractSelectedBlocks.size) return log("Select at least one block to extract.\n");

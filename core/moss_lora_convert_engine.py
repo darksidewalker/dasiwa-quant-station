@@ -26,7 +26,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from core.safetensors_stream import destination
+from core.safetensors_stream import destination, name_suffix
 from utils.lora_inspector import discover_lora_pairs, read_safetensors_manifest
 
 _MOSS_TARGET = re.compile(r"^layers\.\d+\.proj\.(qkv|q|k|v|o|ffn_up_gate|ffn_down)$")
@@ -194,7 +194,7 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         yield {"type": "done", "status": "no matches"}
         return
 
-    output_path = destination(dict(payload, output_path=output_path), 'moss_lora_fused.safetensors', [input_path])
+    output_path = destination(dict(payload, output_path=output_path), name_suffix(input_path, 'fused'), [input_path])
     save_file(out_tensors, output_path, metadata={
         "moss_lora_convert": json.dumps({
             "source": os.path.basename(input_path),

@@ -27,6 +27,15 @@ class BatchRunnerTests(unittest.TestCase):
         # single input keeps the caller-provided output name
         self.assertIn("custom.safetensors", "".join(e.get("text", "") for e in events))
 
+    def test_output_name_appends_suffix_to_the_input_name(self):
+        events = list(run_batch(fake_engine, {"input_path": "/in/My Lora.safetensors"}))
+        text = "".join(e.get("text", "") for e in events)
+        self.assertIn("My Lora_norm.safetensors", text)
+        events = list(run_batch(fake_engine, {"input_paths": ["/in/A.safetensors", "/in/B.safetensors"]}, suffix="fused"))
+        text = "".join(e.get("text", "") for e in events)
+        self.assertIn("A_fused.safetensors", text)
+        self.assertIn("B_fused.safetensors", text)
+
     def test_batch_isolates_failures_and_derives_names(self):
         payload = {"input_paths": ["/in/good.safetensors", "/in/bad.safetensors", "/in/other.safetensors"]}
         events = list(run_batch(fake_engine, payload, suffix="normalized"))

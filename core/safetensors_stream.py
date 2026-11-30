@@ -41,6 +41,12 @@ def read_header(path):
     return header,8+length
 
 
+def name_suffix(stem, suffix):
+    """Default output name: the primary input's own name plus a short suffix
+    naming what was done (…_pruned, …_h3, …_extract)."""
+    return f"{os.path.splitext(os.path.basename(str(stem)))[0]}_{suffix}.safetensors"
+
+
 def destination(payload, default_name, inputs=()):
     output = payload.get('output_path') or os.path.join(payload.get('output_dir') or os.path.dirname(inputs[0]),payload.get('output_name') or default_name)
     output=os.path.realpath(os.path.expanduser(output))

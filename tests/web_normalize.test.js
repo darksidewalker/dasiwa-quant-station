@@ -40,7 +40,7 @@ test('normalize mode is registered with panel controls and visible control set',
   assert.match(html, /id="norm-energy"/);
   assert.match(html, /id="norm-max-rank"/);
   assert.match(html, /id="norm-diff-energy"/);
-  assert.deepEqual(helpers.WORKFLOW_CONTROLS.normalize, ['architecture', 'output-name', 'dry-run']);
+  assert.deepEqual(helpers.WORKFLOW_CONTROLS.normalize, ['architecture', 'dry-run']);
 });
 
 test('generic architectures post to /api/lora/normalize with auto-detect and lossless defaults', async () => {
@@ -67,11 +67,12 @@ test('MOSS Image routes to the fused converter with svd fields, no diff energy',
   assert.ok(!('architecture' in call.body));
 });
 
-test('single input plus display name sets an explicit output name', async () => {
+test('normalize never sends an explicit output name (input name + suffix is server-side)', async () => {
   const c = context();
   c.elements['model-name'] = {value: 'Mixed Pack'};
   const call = await start(c);
-  assert.equal(call.body.output_name, 'Mixed Pack.safetensors');
+  assert.ok(!('output_name' in call.body), 'Display & Output Name must not override adapter naming');
+  assert.deepEqual(call.body.input_paths, ['/loras/My.safetensors']);
 });
 
 test('normalize refuses to start without an adapter and rejects out-of-range energies', async () => {
