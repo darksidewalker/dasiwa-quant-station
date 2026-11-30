@@ -118,9 +118,10 @@ def _materialize_lokr(handle, base: str) -> tuple[torch.Tensor, torch.Tensor] | 
 def run_lora_normalize(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     input_path = os.path.realpath(os.path.expanduser(payload["input_path"]))
     architecture = payload.get("architecture") or ""
-    output_path = os.path.realpath(os.path.expanduser(payload.get("output_path") or ""))
-    if not output_path.endswith(".safetensors"):
-        output_path += ".safetensors"
+    raw_out = str(payload.get("output_path") or "").strip()
+    if raw_out and not raw_out.endswith(".safetensors"):
+        raw_out += ".safetensors"
+    output_path = os.path.realpath(os.path.expanduser(raw_out)) if raw_out else ""
     dry_run = bool(payload.get("dry_run", False))
     diff_energy = payload.get("diff_to_lora_energy")
     diff_energy = float(diff_energy) if diff_energy else None

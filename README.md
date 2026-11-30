@@ -129,6 +129,7 @@ An architecture marked with 🔒 has locally verified preserve/rescue tables. Ot
 | H3 Prune | full H3 checkpoint → pruned H3 checkpoint | MiniMax H3 only |
 | Convert Adapter | full-width H3 adapter → pruned-gauge adapter | MiniMax H3 only |
 | Diffusers → H3 | Diffusers-format H3 LoRA → ComfyUI-native H3 LoRA (exact or SVD re-rank) | MiniMax H3 only |
+| Normalize LoRA | any adapter → canonical adapter (checkpoint-native keys, alpha folded, factorized LoKr materialized; MOSS split q/k/v → exact fused QKV) | WAN 2.2, LTX-2.3, Krea 2, MiniMax H3, MOSS Image |
 | Model Merge | two H3 checkpoints → merged checkpoint | MiniMax H3 only |
 
 If an INT8 model produces pixel clutter, first try **INT8 Tensor-wise**. W4A8, W6A8 and NVFP4 HQ are MiniMax H3 only.

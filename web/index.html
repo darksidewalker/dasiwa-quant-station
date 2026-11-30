@@ -99,6 +99,17 @@
         <button class="secondary" id="h3-load-recipe" type="button" title="Reload a H3 prune, adapter conversion, Diffusers LoRA conversion or extraction sidecar recipe">Load Recipe</button>
       </section>
 
+      <section class="panel hidden" id="norm-side-panel">
+        <h2>Normalize LoRA</h2>
+        <button id="norm-pick-lora" class="picker-button" type="button" title="Adapter to standardize: LoRA, direct or factorized LoKr, or .diff patches, in any trainer naming (kohya, PEFT named adapters, base_model.model, diffusion_model)"><span>Adapter to normalize</span><strong id="norm-lora-label">Pick…</strong></button>
+        <div class="merge-option-fields">
+          <label class="field compact" id="norm-energy-label"><span title="0 = lossless only (key canonicalization, alpha folding, factorized LoKr materialization). 0.5..1 = optional SVD path: LoKr converted to LoRA (all arches), fused MOSS delta re-ranked instead of exact stacking. Lossy and reported.">SVD energy (0 = exact)</span><input id="norm-energy" type="number" min="0" max="1" step="0.001" value="0" title="0 keeps everything lossless; 0.5..1 enables the reported SVD re-rank / LoKr-to-LoRA path"></label>
+          <label class="field compact" id="norm-max-rank-label"><span title="0 means no explicit rank cap on the optional SVD path">Max rank</span><input id="norm-max-rank" type="number" min="0" step="1" value="0" title="Rank cap for the optional SVD path; 0 = no cap"></label>
+          <label class="field compact" id="norm-diff-energy-label"><span title="0 keeps .diff patches as diff patches. 0.5..1 converts each diff patch to a LoRA by SVD (lossy, reported). Not available for MOSS, which has no diff-patch sources.">Diff → LoRA energy</span><input id="norm-diff-energy" type="number" min="0" max="1" step="0.001" value="0" title="0 keeps .diff patches; 0.5..1 converts them to LoRA factors"></label>
+        </div>
+        <p class="hint" id="norm-mode-note">Architecture is auto-detected from the adapter when the Architecture field is left unset.</p>
+      </section>
+
       <section class="panel mm-side-panel hidden" id="mm-side-panel">
         <h2>Model merge options</h2>
         <label class="field">
@@ -244,6 +255,7 @@
             <button data-mode="h3-prune" type="button" title="Explicitly prune a full floating MiniMax H3 checkpoint">H3 Prune</button>
             <button data-mode="h3-adapter-convert" type="button" title="Convert a full H3 adapter into an exact pruned target gauge">Convert Adapter</button>
             <button data-mode="h3-diffusers-lora" type="button" title="Convert a Diffusers-format MiniMax H3 LoRA to ComfyUI-native H3 LoRA keys">Diffusers → H3</button>
+            <button data-mode="normalize" type="button" title="Canonicalize any adapter: checkpoint-native keys, alpha folded in, factorized LoKr materialized; MOSS split q/k/v becomes exact fused QKV">Normalize LoRA</button>
             <button data-mode="model" type="button" title="Model-level merge (e.g. MiniMax H3 fl2va/ref2va hybrid)">Model Merge</button>
           </div>
           <div class="workflow-heading" aria-live="polite">

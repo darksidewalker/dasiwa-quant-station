@@ -32,6 +32,7 @@ const state = {
   h3TargetPath: "",
   h3AdapterPath: "",
   h3CurvePath: "",
+  normLoraPath: "",
   extractMergedPath: "",
   extractPrunedPath: "",
   extractBlocks: [],
@@ -56,6 +57,7 @@ const PICKER_ROLE = Object.freeze({
   "h3-target": "source",
   "h3-adapter": "lora",
   "h3-curve": "lora",
+  "norm-lora": "lora",
 });
 const PING_INTERVAL_MS = 30000;
 const MAX_EFFECTIVE_LORA_STRENGTH = 3;
@@ -119,6 +121,12 @@ function currentSettings() {
       textBlocks: $("mm-text-blocks").value,
       audioOutFromOverlay: $("mm-audio-out").checked,
       blendMode: $("mm-blend-mode").value,
+    },
+    normalize: {
+      loraPath: state.normLoraPath,
+      energy: $("norm-energy").value,
+      maxRank: $("norm-max-rank").value,
+      diffEnergy: $("norm-diff-energy").value,
     },
     extract: {
       outputPath: state.extractOutputPath || "",
@@ -195,6 +203,12 @@ function loadSettings() {
   $("h3-quant-policy").value = s.quant?.h3QuantPolicy || "preserve_structural";
   $("quant-verbose").value = s.quant?.verboseLevel || "";
   ["reference", "target", "adapter", "curve"].forEach((role) => setPathLabel(`h3-${role}-label`, state[{reference:"h3ReferencePath",target:"h3TargetPath",adapter:"h3AdapterPath",curve:"h3CurvePath"}[role]], "Pick…"));
+  const normalize = s.normalize || {};
+  state.normLoraPath = normalize.loraPath || "";
+  $("norm-energy").value = normalize.energy ?? 0;
+  $("norm-max-rank").value = normalize.maxRank ?? 0;
+  $("norm-diff-energy").value = normalize.diffEnergy ?? 0;
+  setPathLabel("norm-lora-label", state.normLoraPath, "Pick…");
   const lora = s.lora || {};
   $("lora-global-strength").value = lora.globalStrength ?? s.loraGlobalStrength ?? 1;
   $("lora-merge-device").value = lora.mergeDevice || s.loraMergeDevice || "auto";
@@ -658,6 +672,7 @@ function updateArchDependentUI() {
   if ($("compose-preset")) $("compose-preset").value = state.architecture === "MiniMax H3" ? "balanced" : "conservative";
   if ($("lora-consensus-preset")) $("lora-consensus-preset").value = state.architecture === "MiniMax H3" ? "balanced" : "conservative";
   if (state.workflowMode === "model") refreshModelMergeHint();
+  updateNormalizeVisibility();
 }
 
 // --- Model Merge (model-level, not LoRA) ------------------------------------
@@ -1275,6 +1290,8 @@ function wireEvents() {
   });
   $("h3-fold-mode").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
   $("h3-representation").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
+  $("norm-pick-lora").addEventListener("click", () => openBrowser("norm-lora"));
+  ["norm-energy", "norm-max-rank", "norm-diff-energy"].forEach((id) => $(id).addEventListener("change", () => {updateNormalizeVisibility(); saveSettings();}));
   $("h3-clear-optional").addEventListener("click", () => {
     state.h3TargetPath = state.h3CurvePath = "";
     setPathLabel("h3-target-label", "", "Pick…"); setPathLabel("h3-curve-label", "", "Pick…");
@@ -1292,6 +1309,8 @@ function wireEvents() {
       startLoraCompose();
     } else if (state.workflowMode === "extract") {
       startLoraExtract();
+    } else if (state.workflowMode === "normalize") {
+      startLoraNormalize();
     } else if (state.workflowMode === "model") {
       startModelMerge();
     } else {
@@ -1333,6 +1352,26 @@ function updateComposeOutputIndicator() {
     auto: "Output: Auto — LoKr for layers with a compatible direct-LoKr anchor; LoRA for the rest.",
   };
   indicator.textContent = messages[output] || "Output: adapter type not selected";
+}
+
+function selectNormInput(path) {
+  state.normLoraPath = path;
+  rememberPickerDirectory("norm-lora", path);
+  setPathLabel("norm-lora-label", path);
+  saveSettings();
+}
+
+function updateNormalizeVisibility() {
+  const note = $("norm-mode-note");
+  if (!note || !$("norm-diff-energy-label")) return;
+  const moss = state.architecture === "MOSS Image";
+  if (moss) {
+    $("norm-diff-energy-label").style.display = "none";
+    note.textContent = "MOSS Image: split q/k/v LoRAs are stacked into the checkpoint's fused QKV exactly (no approximation). SVD re-rank is optional.";
+  } else {
+    $("norm-diff-energy-label").style.display = "";
+    note.textContent = "Architecture is auto-detected from the adapter when the Architecture field is left unset. Key canonicalization, alpha folding and factorized LoKr materialization are lossless; SVD conversions are opt-in and reported.";
+  }
 }
 
 function selectH3Input(role, path) {
@@ -1378,6 +1417,7 @@ function setWorkflowMode(mode) {
     "h3-prune": {title: "H3 Prune", description: "Create a pruned MiniMax H3 checkpoint from a full floating-point base, using compatible reference coordinates or advanced independent SVD.", action: "Start Prune", actionHint: "Prune the full MiniMax H3 checkpoint using the selected fold coordinates"},
     "h3-adapter-convert": {title: "Convert Adapter", description: "Convert a full-width MiniMax H3 adapter for the exact pruned target checkpoint, using its fold coordinates.", action: "Convert Adapter", actionHint: "Convert the full H3 adapter for the selected pruned target"},
     "h3-diffusers-lora": {title: "Diffusers → H3", description: "Convert a Diffusers-format MiniMax H3 LoRA to ComfyUI-native H3 keys (fused q/k/v, SwiGLU halves swapped), exactly or SVD re-ranked.", action: "Convert LoRA", actionHint: "Convert the Diffusers H3 LoRA to native ComfyUI H3 keys"},
+    normalize: {title: "Normalize LoRA", description: "Standardize any adapter into the target checkpoint's native keys: alpha folded in, factorized LoKr materialized, MOSS split q/k/v stacked to exact fused QKV. Optional reported SVD re-rank and diff-to-LoRA conversion.", action: "Normalize Adapter", actionHint: "Rewrite the adapter into canonical checkpoint-native keys without a base checkpoint"},
     model: {title: "Model Merge", description: "Merge MiniMax H3 checkpoints with a hybrid AdaLN overlay or delta-fusion recipe, rather than applying LoRA adapters.", action: "Start Model Merge", actionHint: "Merge the base and second checkpoint using the selected recipe"},
   };
   const workflow = workflows[mode];
@@ -1399,6 +1439,8 @@ function setWorkflowMode(mode) {
   // Show the sidebar Model Merge section only in model mode.
   $("mm-side-panel").classList.toggle("hidden", mode !== "model");
   $("extract-side-panel").classList.toggle("hidden", mode !== "extract");
+  $("norm-side-panel").classList.toggle("hidden", mode !== "normalize");
+  updateNormalizeVisibility();
   if (mode === "extract" && state.sourcePath && state.extractScannedPath !== state.sourcePath) scanExtractBlocks();
   updateExtractRecipeVisibility();
   updateDeltaOptionsVisibility();
@@ -1422,7 +1464,7 @@ function setWorkflowMode(mode) {
 
 async function openBrowser(mode) {
   state.browserMode = mode;
-  const titleMap = { lora: "Choose LoRA", "mm-overlay": "Pick overlay checkpoint (ref2va)" };
+  const titleMap = { lora: "Choose LoRA", "mm-overlay": "Pick overlay checkpoint (ref2va)", "norm-lora": "Choose adapter to normalize" };
   $("browser-title").textContent = titleMap[mode] || "Choose Checkpoint";
   const addSel = $("browser-add-selected");
   const addAllBtn = $("browser-add-all");
@@ -1573,6 +1615,9 @@ function renderBrowserList() {
         selectSource(item.path);
       } else if (state.browserMode.startsWith("h3-") && !item.is_dir) {
         selectH3Input(state.browserMode.slice(3), item.path);
+        $("browser").close();
+      } else if (state.browserMode === "norm-lora" && !item.is_dir) {
+        selectNormInput(item.path);
         $("browser").close();
       } else if (state.browserMode === "mm-overlay" && !item.is_dir) {
         selectModelMergeOverlay(item.path);
@@ -1968,6 +2013,37 @@ async function startLoraCompose() {
     })});
     state.jobId = data.job_id; attachEvents(data.job_id);
   } catch (err) { log(`LoRA composition failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
+}
+
+async function startLoraNormalize() {
+  if (!state.normLoraPath) return log("Select the adapter to normalize.\n");
+  const dryRun = $("mm-dry-run").checked;
+  const arch = state.architecture === "Not set" ? "" : state.architecture;
+  const moss = arch === "MOSS Image";
+  const energy = Number($("norm-energy").value) || 0;
+  const maxRank = Number($("norm-max-rank").value) || 0;
+  const diffEnergy = Number($("norm-diff-energy").value) || 0;
+  if ((energy && (energy < 0.5 || energy > 1)) || (diffEnergy && (diffEnergy < 0.5 || diffEnergy > 1))) return log("SVD energy targets must be 0 (off) or between 0.5 and 1.\n");
+  const stem = state.normLoraPath.split("/").pop().replace(/\.safetensors$/i, "");
+  const body = {
+    input_path: state.normLoraPath,
+    output_dir: "",
+    output_name: $("model-name").value ? `${$("model-name").value}.safetensors` : `${stem}_normalized.safetensors`,
+    dry_run: dryRun,
+  };
+  let route;
+  if (moss) {
+    route = "/api/moss/convert-lora";
+    Object.assign(body, {svd_energy: energy, svd_max_rank: maxRank});
+  } else {
+    route = "/api/lora/normalize";
+    Object.assign(body, {architecture: arch, diff_to_lora_energy: diffEnergy, lokr_to_lora_energy: energy});
+  }
+  $("start").disabled = true; $("stop").disabled = false;
+  try {
+    const data = await api(route, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    state.jobId = data.job_id; attachEvents(data.job_id);
+  } catch (err) { log(`LoRA normalize failed to start: ${err.message}\n`); $("start").disabled = false; $("stop").disabled = true; }
 }
 
 async function startLoraExtract() {

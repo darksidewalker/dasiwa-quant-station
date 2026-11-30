@@ -77,9 +77,10 @@ def _stack_qkv(factors: List[Tuple[str, torch.Tensor, torch.Tensor, int]], fused
 
 def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     input_path = os.path.realpath(os.path.expanduser(payload["input_path"]))
-    output_path = os.path.realpath(os.path.expanduser(payload.get("output_path") or ""))
-    if not output_path.endswith(".safetensors"):
-        output_path += ".safetensors"
+    raw_out = str(payload.get("output_path") or "").strip()
+    if raw_out and not raw_out.endswith(".safetensors"):
+        raw_out += ".safetensors"
+    output_path = os.path.realpath(os.path.expanduser(raw_out)) if raw_out else ""
     dry_run = bool(payload.get("dry_run", False))
     svd_energy = payload.get("svd_energy")
     svd_energy = float(svd_energy) if svd_energy else None

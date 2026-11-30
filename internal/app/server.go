@@ -728,6 +728,7 @@ type LoraNormalizeRequest struct {
 	InputPath        string  `json:"input_path"`
 	OutputPath       string  `json:"output_path"`
 	OutputDir        string  `json:"output_dir"`
+	OutputName       string  `json:"output_name"`
 	Architecture     string  `json:"architecture"`
 	DiffToLoraEnergy float64 `json:"diff_to_lora_energy"`
 	LoKrToLoraEnergy float64 `json:"lokr_to_lora_energy"`

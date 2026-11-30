@@ -16,7 +16,7 @@ test('all mode transitions update one title, purpose and matching start action',
   const context = {
     $, state: {sourcePath: '', jobId: ''}, document: {querySelectorAll: () => []},
     updateComposeOutputIndicator() {}, updateExtractRecipeVisibility() {},
-    updateDeltaOptionsVisibility() {}, updateH3Visibility() {}, applyControlVisibility() {},
+    updateDeltaOptionsVisibility() {}, updateH3Visibility() {}, updateNormalizeVisibility() {}, applyControlVisibility() {},
     updateModelMergeVisibility() {}, saveSettings() {}, setStatus(text) { $('status').textContent = text; },
   };
   vm.runInNewContext(source.slice(start, end), context);
