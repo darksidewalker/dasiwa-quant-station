@@ -120,6 +120,7 @@
             <option value="h3_hybrid">Hybrid MiniMax H3</option>
             <option value="h3_delta">Delta-fused MiniMax H3</option>
             <option value="h3_graviton">GRAVITON MiniMax H3</option>
+            <option value="ltx_blend">LTX Blend (2.3 × 2.5)</option>
           </select>
         </label>
         <button id="mm-pick-overlay" class="picker-button drop-target" type="button" title="Pick the second (ref2va) checkpoint — hybrid overlays its mid-block adaln_proj layers; delta fuses the full ref2va − fl2va weight delta into the base">
@@ -209,7 +210,7 @@
           </label>
           <label class="field checkbox-field">
             <input id="mm-preserve-structural" type="checkbox" checked>
-            <span title="h3_delta and GRAVITON: never blend the conditioning-critical keys (adaln timestep table and projections, norms, rope, final output head, token refiner, patch/conditioning projections) — they are copied from the base. Guards against community overlays that use a foreign fold-mode parameterization (their tables pass the key/shape gate but poison conditioning when blended). Uncheck only to reproduce legacy blend-everything merges.">Preserve structural layers (recommended)</span>
+            <span title="h3_delta, GRAVITON and LTX Blend: never blend the conditioning-critical keys (adaln timestep table and projections, norms, rope, final output head, token refiner, patch/conditioning projections; LTX: adaln_single, connectors, patchify/proj_out, scale_shift, gate logits, qk norms) — they are copied from the base. Guards against community overlays that use a foreign fold-mode parameterization (their tables pass the key/shape gate but poison conditioning when blended). Uncheck only to reproduce legacy blend-everything merges.">Preserve structural layers (recommended)</span>
           </label>
         </div>
         <p class="hint" id="mm-hint"></p>

@@ -303,6 +303,10 @@ def _target_candidates(base: str) -> List[str]:
         bases.append(base.replace("base_model.model.diffusion_model.", "model.diffusion_model.", 1))
     if base.startswith("model.transformer_blocks."):
         bases.append(base.replace("model.transformer_blocks.", "model.diffusion_model.transformer_blocks.", 1))
+    if base.startswith("model.diffusion_model."):
+        # Bare variant for bare-key checkpoints (LTX-2.5): the original
+        # stays first, so prefixed targets still win for prefixed bases.
+        bases.append(base[len("model.diffusion_model."):])
 
     out: List[str] = []
     for b in bases:

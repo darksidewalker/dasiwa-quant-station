@@ -28,7 +28,7 @@ def preserved_key(key, architecture, profile_preserved):
     if architecture not in MODEL_METADATA_CONFIGS:
         raise ValueError(f'unsupported checkpoint architecture: {architecture}')
     # Existing dedicated bake profiles remain authoritative where present.
-    if architecture in {'LTX-2.3', 'WAN 2.2', 'Krea 2', 'MiniMax H3'}:
+    if architecture in {'LTX-2.3', 'LTX-2.5', 'WAN 2.2', 'Krea 2', 'MiniMax H3'}:
         return profile_preserved(key)
     return any(re.search(pattern, key) for pattern in
                list(PRESERVE_PATTERNS.get(architecture, [])) + list(BAKED_VAE_PATTERNS))

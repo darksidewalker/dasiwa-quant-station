@@ -1146,6 +1146,35 @@ class LoraMergeEngineTests(unittest.TestCase):
             ))
 
 
+    def test_ltx23_lora_bakes_into_bare_ltx25_base(self):
+        # 2.3-style diffusion_model.* LoRA into a bare-key LTX-2.5 base:
+        # prefix normalization matches the bare target; structural
+        # (adaln_single) targets stay preserved.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            base, lora, out = tmp / "base.safetensors", tmp / "lora.safetensors", tmp / "out.safetensors"
+            save_file({
+                "transformer_blocks.0.attn1.to_q.weight": torch.zeros(8, 4, dtype=torch.bfloat16),
+                "adaln_single.linear.weight": torch.ones(8, 4, dtype=torch.bfloat16),
+            }, str(base))
+            save_file({
+                "diffusion_model.transformer_blocks.0.attn1.to_q.lora_A.weight": torch.ones(4, 4),
+                "diffusion_model.transformer_blocks.0.attn1.to_q.lora_B.weight": torch.ones(8, 4),
+                "diffusion_model.adaln_single.linear.lora_A.weight": torch.ones(4, 4),
+                "diffusion_model.adaln_single.linear.lora_B.weight": torch.ones(8, 4),
+            }, str(lora))
+            events = list(run_lora_merge({
+                "base_path": str(base), "loras": [{"path": str(lora), "strength": 1.0}],
+                "output_path": str(out), "strategy": "All", "architecture": "LTX-2.5",
+                "global_strength": 1.0, "adaptive": False, "dry_run": False,
+                "strict_matching": True, "merge_device": "cpu",
+            }))
+            self.assertEqual(events[-1].get("status"), "finished")
+            merged = load_file(str(out))
+            self.assertTrue(torch.allclose(merged["transformer_blocks.0.attn1.to_q.weight"].float(), torch.full((8, 4), 4.0)))
+            self.assertTrue(torch.allclose(merged["adaln_single.linear.weight"].float(), torch.ones(8, 4)))
+
+
 class H3AndLoKrMergeTests(unittest.TestCase):
     """MiniMax H3 underscore-key LoRAs and LoKr (Kronecker) adapters."""
 

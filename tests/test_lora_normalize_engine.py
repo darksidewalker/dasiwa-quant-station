@@ -146,5 +146,37 @@ class LoraNormalizeTests(unittest.TestCase):
             torch.testing.assert_close(a, b, rtol=2e-2, atol=2e-2)
 
 
+    def test_ltx23_lora_normalized_to_bare_ltx25_convention(self):
+        # 2.3-style LoRAs (diffusion_model. / model.diffusion_model.) must
+        # canonicalize to bare LTX-2.5 keys for every leaf family, not
+        # just transformer_blocks.*.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            src = tmp / "ltx23_lora.safetensors"
+            save_file({
+                "diffusion_model.transformer_blocks.0.attn1.to_q.lora_A.weight": torch.randn(4, 8),
+                "diffusion_model.transformer_blocks.0.attn1.to_q.lora_B.weight": torch.randn(8, 4),
+                "model.diffusion_model.transformer_blocks.1.attn1.to_q.lora_A.weight": torch.randn(4, 8),
+                "model.diffusion_model.transformer_blocks.1.attn1.to_q.lora_B.weight": torch.randn(8, 4),
+                "diffusion_model.adaln_single.linear.lora_A.weight": torch.randn(4, 8),
+                "diffusion_model.adaln_single.linear.lora_B.weight": torch.randn(8, 4),
+                "diffusion_model.audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.lora_A.weight": torch.randn(4, 8),
+                "diffusion_model.audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.lora_B.weight": torch.randn(8, 4),
+            }, str(src))
+            out = tmp / "norm25.safetensors"
+            events = _normalize(src, out, architecture="LTX-2.5")
+            self.assertEqual(events[-1].get("status"), "finished")
+            self.assertEqual(set(load_file(str(out))), {
+                "transformer_blocks.0.attn1.to_q.lora_A.weight",
+                "transformer_blocks.0.attn1.to_q.lora_B.weight",
+                "transformer_blocks.1.attn1.to_q.lora_A.weight",
+                "transformer_blocks.1.attn1.to_q.lora_B.weight",
+                "adaln_single.linear.lora_A.weight",
+                "adaln_single.linear.lora_B.weight",
+                "audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.lora_A.weight",
+                "audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.lora_B.weight",
+            })
+
+
 if __name__ == "__main__":
     unittest.main()

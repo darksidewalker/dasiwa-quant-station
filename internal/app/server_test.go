@@ -193,6 +193,7 @@ func TestFormatSupportedFor(t *testing.T) {
 		{"NVFP4 HQ", "WAN 2.2", false},
 		{"NVFP4", "LTX-2.3", true},
 		{"INT4 ConvRot Runtime", "Krea 2", true},
+		{"INT4 ConvRot Runtime", "LTX-2.5", true},
 		{"INT4 ConvRot Runtime", "Flux.2", false},
 		{"INT4 ConvRot Runtime", "Not set", false},
 		{"FP8", "Any Arch", true},
@@ -221,6 +222,9 @@ func TestQuantCapabilityAllows(t *testing.T) {
 		{"NVFP4 HQ", "MiniMax H3", "Optimizer-driven", true},
 		{"NVFP4 HQ", "Krea 2", "Optimizer-driven", false},
 		{"INT4 ConvRot Runtime", "Krea 2", "Simple", true},
+		{"INT4 ConvRot Runtime", "LTX-2.5", "Simple", true},
+		{"INT4 ConvRot Runtime", "LTX-2.5", "Optimizer-driven", false},
+		{"NVFP4 HQ", "LTX-2.5", "Simple", false},
 		{"INT4 ConvRot Runtime", "Flux.2", "Simple", false},
 		{"unknown", "MiniMax H3", "Simple", false},
 	}

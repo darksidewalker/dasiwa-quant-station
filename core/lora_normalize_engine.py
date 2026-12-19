@@ -1,6 +1,6 @@
 """Architecture-aware LoRA normalization into canonical ComfyUI-native form.
 
-Standardizes, for WAN 2.2 / LTX-2.3 / Krea 2 / MiniMax H3 (MOSS has its own
+Standardizes, for WAN 2.2 / LTX-2.3 / LTX-2.5 / Krea 2 / MiniMax H3 (MOSS has its own
 engine with exact fused-QKV stacking):
 
 1. Naming: kohya `lora_unet_*`, PEFT/Diffusers named adapters
@@ -37,6 +37,11 @@ _CANONICAL_PATTERNS = {
                  "strong": [r"^blocks\.\d+\.(?:self|cross)_attn\.", r"^blocks\.\d+\.ffn\.[02](?:\.|$)"]},
     "LTX-2.3": {"weak": [r"^model\.diffusion_model\."],
                  "strong": [r"^model\.diffusion_model\.transformer_blocks\."]},
+    # LTX-2.5 ships bare keys (no model.diffusion_model. prefix):
+    # transformer_blocks.*, adaln_single variants, connectors, IO modules.
+    "LTX-2.5": {"weak": [r"^transformer_blocks\.", r"^[^.]*adaln_single\.", r"^[^.]*_embeddings_connector\.",
+                          r"^(audio_)?(patchify_proj|proj_out|scale_shift_table)", r"^keyframes_abs_pos_embedding$"],
+                 "strong": [r"^transformer_blocks\.\d+\.attn\d+\.to_[qkv]", r"^transformer_blocks\.\d+\.ff\.net\.[02]"]},
     "Krea 2": {"weak": [r"^blocks\.", r"^txtfusion\.", r"^(first|last)\.", r"^(tmlp|tproj|txtmlp)\.\d+\."],
                 "strong": [r"\.attn\.(wq|wk|wv|wo)(?:\.|$)", r"\.mlp\.(gate|up|down)(?:\.|$)", r"^txtfusion\."]},
     "MiniMax H3": {"weak": [r"^blocks\.", r"^token_refiner\.", r"^adaln_t_table$", r"^time_embedder\.",

@@ -5,7 +5,40 @@
 
 Back to [README](../README.md)
 
-Model-level recipes — not LoRA math. Currently three, all MiniMax H3.
+Model-level recipes — not LoRA math. Three MiniMax H3 recipes plus one LTX recipe.
+
+## LTX Blend (`ltx_blend`)
+
+Merges an LTX-2.3 and an LTX-2.5 checkpoint (either order; either may be
+full or transformer-only, `model.diffusion_model.`-prefixed or bare keys,
+float or FP8-scaled). **Order-dependent**: the base (Source panel) owns
+the output key set, shapes and dtypes; the overlay (second checkpoint) is
+blended toward with **strength** = overlay weight, clamped to (0, 1]
+(0 counts as unset → 0.5).
+
+- Shared keys blend as `W = A + s·(B − A)` in fp32, cast back to the base
+dtype. FP8-scaled inputs (`F8_E4M3` + scalar F32 `*.weight_scale`) are
+dequantized on either side; output is always float (F8 base tensors are
+written as BF16). Non-scalar scales and other quantized formats fail
+closed.
+- **Structural-layer preserve (default on)** copies the union of the
+LTX-2.3/LTX-2.5 preserve tables (`adaln_single` variants, embeddings
+connectors, `patchify_proj`/`proj_out`, `scale_shift_table`,
+`to_gate_logits`, Q/K norms, `keyframes_abs_pos_embedding`) from the
+base, never blending them.
+- Base-only keys (VAE, audio VAE, vocoder, `ff` biases) copy verbatim;
+overlay-only keys (e.g. `keyframes_abs_pos_embedding` when the base is
+2.3) are dropped and logged. Output carries `ltx_merge=baked` +
+`ltx_merge_{strength,preserve_structural}` and a `.txt` recipe sidecar.
+Dry runs report shared/preserved/blended/base-only/overlay-only counts
+without writing.
+
+Verified end-to-end on `DaSiWa-LTX23-DragonLeap-v4.safetensors` (full
+2.3, 5,947 tensors) × `ltx25_v1.1-fp8_scaled.safetensors` (5,789 tensors,
+1,440 FP8-scaled): 4,348 shared, 1,756 preserved, 2,592 blended, 1,599
+base-only copied, 1 overlay-only dropped. This is a first-cut linear
+blend, not a quality claim — A/B render against both parents before
+trusting a strength.
 
 ## Hybrid MiniMax H3 (`h3_hybrid`)
 

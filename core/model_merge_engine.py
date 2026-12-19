@@ -9,6 +9,15 @@ Model-level merge engine (NOT LoRA math).
 
 Recipes:
 
+  ltx_blend
+    Base   : LTX-2.3 or LTX-2.5 checkpoint (output layout/dtypes)
+    Overlay: the other LTX checkpoint (2.3 full or 2.5 transformer-only,
+             prefixed or bare keys, float or FP8-scaled).
+    Order-dependent. Shared keys blend W = A + s*(B - A) in fp32;
+    structural keys (LTX-2.3/2.5 preserve tables) and base-only keys
+    (VAE, vocoder, ff biases) copy from base; overlay-only keys are
+    dropped. FP8-scaled inputs are dequantized; output is float.
+
   h3_hybrid
     Base   : fl2va  (all tensors)
     Overlay: ref2va (blocks.{N}.adaln_proj.linear.{bias,weight,weight_scale}
@@ -144,6 +153,21 @@ RECIPES: Dict[str, _Recipe] = {
         label="GRAVITON MiniMax H3 (A × B)",
         # Order-dependent: base = A (Source panel), overlay = B.
         kind="graviton",
+    ),
+    "ltx_blend": _Recipe(
+        name="ltx_blend",
+        architecture="LTX-2.3 / LTX-2.5",
+        overlay_key_pattern=r".*",
+        extra_meta_static={
+            "ltx_merge": "baked",
+        },
+        label="LTX Blend (2.3 × 2.5)",
+        # Order-dependent: base = A (Source panel, output layout/dtype),
+        # overlay = B (second checkpoint). Shared transformer keys blend
+        # W = A + s*(B - A) in fp32; structural keys copy from A; keys
+        # only in A copy verbatim. FP8-scaled (F8_E4M3 + scalar
+        # weight_scale) inputs are dequantized on either side.
+        kind="ltx",
     ),
 }
 
@@ -1335,6 +1359,277 @@ def _splice_h3_adaln_modalities(base: torch.Tensor, overlay: torch.Tensor,
 
 
 # ---------------------------------------------------------------------------
+# LTX blend (LTX-2.3 × LTX-2.5)
+# ---------------------------------------------------------------------------
+
+_LTX_BARE_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
+_LTX_FLOAT_DTYPES = ("F16", "BF16", "F32")
+_LTX_TORCH_DTYPES = {"F16": torch.float16, "BF16": torch.bfloat16, "F32": torch.float32}
+_LTX_PRESERVE_RX = [
+    re.compile(p) for arch in ("LTX-2.3", "LTX-2.5")
+    for p in PRESERVE_PATTERNS[arch]
+]
+
+
+def _ltx_bare_key(key: str) -> str:
+    for prefix in _LTX_BARE_PREFIXES:
+        if key.startswith(prefix):
+            return key[len(prefix):]
+    return key
+
+
+def _ltx_is_weight_scale(key: str) -> bool:
+    return key.endswith(".weight_scale")
+
+
+def _ltx_dequantize(handle: Any, key: str, info: Any) -> torch.Tensor:
+    """Return a tensor as fp32, dequantizing FP8-scaled (scalar scale) input.
+
+    FP8-scaled checkpoints store F8_E4M3 weights plus a scalar F32
+    ``<stem>.weight_scale`` (verified on ltx25_v1.1-fp8_scaled). Anything
+    else quantized, or an FP8 tensor without its companion, fails closed.
+    """
+    tensor = handle.get_tensor(key)
+    if info.dtype in _LTX_FLOAT_DTYPES:
+        return tensor.to(torch.float32)
+    if info.dtype == "F8_E4M3":
+        stem = key[:-len(".weight")] if key.endswith(".weight") else key
+        scale_key = stem + ".weight_scale"
+        try:
+            scale = handle.get_tensor(scale_key)
+        except Exception as exc:
+            raise RuntimeError(
+                f"FP8-scaled tensor {key!r} has no {scale_key!r} companion; refusing to guess"
+            ) from exc
+        if scale.numel() != 1:
+            raise RuntimeError(
+                f"FP8-scaled tensor {key!r} has non-scalar scale {tuple(scale.shape)}; "
+                "only scalar weight_scale is supported"
+            )
+        return tensor.to(torch.float32) * scale.to(torch.float32).reshape(-1)[0]
+    raise RuntimeError(
+        f"Unsupported dtype {info.dtype!r} for {key!r}; "
+        "only F16/BF16/F32 or FP8-scaled (F8_E4M3 + weight_scale) inputs are supported"
+    )
+
+
+def _run_ltx_blend(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
+    """Blend two LTX checkpoints (2.3 and/or 2.5) into the base's layout.
+
+    Order-dependent: base (Source panel) owns the output key set, shapes
+    and dtypes; overlay is blended toward with strength s in (0, 1].
+    Keys are matched by bare name (``model.diffusion_model.`` prefix
+    stripped on either side). Structural keys (union of the LTX-2.3 and
+    LTX-2.5 preserve tables) copy from base; base-only keys (VAE,
+    vocoder, ff biases, ...) copy verbatim; overlay-only keys (e.g.
+    keyframes_abs_pos_embedding when base is 2.3) are dropped and logged.
+    Output is float: FP8-scaled inputs are dequantized and F8 base
+    tensors are written as BF16.
+    """
+    from utils.lora_inspector import TensorInfo
+
+    base_path = os.path.realpath(os.path.expanduser(payload["base_path"]))
+    overlay_path = os.path.realpath(os.path.expanduser(payload["overlay_path"]))
+    architecture = payload.get("architecture") or "LTX-2.3 / LTX-2.5"
+    dry_run = bool(payload.get("dry_run", False))
+    do_watermark = payload.get("watermark", True)
+    preserve_loader_metadata = bool(payload.get("preserve_loader_metadata", True))
+    preserve_structural = payload.get("preserve_structural", True) not in (
+        False, 0, "0", "false", "False", "off")
+    try:
+        strength = float(payload.get("strength", 0.5))
+    except (TypeError, ValueError):
+        strength = 0.5
+    if strength <= 0.0:
+        strength = 0.5
+    if strength > 1.0:
+        strength = 1.0
+
+    output_path = payload.get("output_path")
+    if not output_path:
+        output_dir = payload.get("output_dir") or payload.get("models_dir") or os.path.dirname(base_path)
+        output_name = payload.get("output_name") or "ltx_blend.safetensors"
+        if not output_name.endswith(".safetensors"):
+            output_name += ".safetensors"
+        output_path = os.path.join(output_dir, output_name)
+    output_path = os.path.realpath(os.path.expanduser(output_path))
+
+    yield _log(
+        f"Model merge init\nRecipe: LTX Blend (2.3 × 2.5) (ltx_blend)\n"
+        f"base (A): {base_path}\noverlay (B): {overlay_path}\n"
+        f"Output: {output_path}\nStrength (B weight): {strength}\n"
+        f"Structural-preserve: {'on' if preserve_structural else 'off'}\n"
+        f"Dry run: {'yes' if dry_run else 'no'}\nWatermark: {'on' if do_watermark else 'off'}\n"
+    )
+
+    base_manifest = read_safetensors_manifest(base_path)
+    overlay_manifest = read_safetensors_manifest(overlay_path)
+
+    # Bare-key maps: bare -> actual file key, rejecting collisions.
+    def _bare_map(manifest):
+        mapping = {}
+        for actual in manifest:
+            bare = _ltx_bare_key(actual)
+            if bare in mapping and mapping[bare] != actual:
+                raise RuntimeError(f"Duplicate bare key {bare!r} in manifest")
+            mapping[bare] = actual
+        return mapping
+
+    try:
+        base_bare = _bare_map(base_manifest)
+        overlay_bare = _bare_map(overlay_manifest)
+    except RuntimeError as exc:
+        yield _log(f"ERROR: {exc}\n")
+        yield {"type": "done", "status": "failed"}
+        return
+
+    # Output manifest: base keys minus weight_scale companions; F8 base
+    # tensors become BF16 (dequantized output is float).
+    output_manifest: Dict[str, Any] = {}
+    for actual, info in base_manifest.items():
+        if _ltx_is_weight_scale(actual):
+            continue
+        if info.dtype == "F8_E4M3":
+            info = replace(info, dtype="BF16")
+        output_manifest[actual] = info
+
+    # Gate: shared bare keys must match in shape and be float/FP8-scaled.
+    shared_bare = [b for b in base_bare if b in overlay_bare
+                   and not _ltx_is_weight_scale(base_bare[b])
+                   and not _ltx_is_weight_scale(overlay_bare[b])]
+    mismatched = []
+    for bare in sorted(shared_bare):
+        bi, oi = base_manifest[base_bare[bare]], overlay_manifest[overlay_bare[bare]]
+        if bi.shape != oi.shape or bi.dtype not in _LTX_FLOAT_DTYPES + ("F8_E4M3",) \
+                or oi.dtype not in _LTX_FLOAT_DTYPES + ("F8_E4M3",):
+            mismatched.append(bare)
+    if mismatched:
+        yield _log(
+            f"ERROR: shape/dtype mismatch on {len(mismatched)} shared key(s), "
+            f"e.g. {mismatched[0]!r}: base {base_manifest[base_bare[mismatched[0]]].dtype} "
+            f"{list(base_manifest[base_bare[mismatched[0]]].shape)} vs overlay "
+            f"{overlay_manifest[overlay_bare[mismatched[0]]].dtype} "
+            f"{list(overlay_manifest[overlay_bare[mismatched[0]]].shape)}\n"
+        )
+        yield {"type": "done", "status": "failed"}
+        return
+
+    preserved = [b for b in shared_bare
+                 if preserve_structural and any(rx.search(b) for rx in _LTX_PRESERVE_RX)]
+    preserved_set = set(preserved)
+    base_only = [b for b in base_bare if b not in overlay_bare and not _ltx_is_weight_scale(base_bare[b])]
+    overlay_only = [b for b in overlay_bare if b not in base_bare and not _ltx_is_weight_scale(overlay_bare[b])]
+    dequant_b = sum(1 for info in base_manifest.values() if info.dtype == "F8_E4M3")
+    dequant_o = sum(1 for info in overlay_manifest.values() if info.dtype == "F8_E4M3")
+
+    yield _status(
+        f"Inspected: base {len(base_manifest)} tensors, overlay {len(overlay_manifest)}; "
+        f"shared {len(shared_bare)}, preserved {len(preserved)}, "
+        f"base-only {len(base_only)}, overlay-only {len(overlay_only)} "
+        f"(dropped), FP8 dequantized base {dequant_b} / overlay {dequant_o}")
+
+    if dry_run:
+        yield _log(
+            f"ltx_blend dry run: {len(output_manifest)} output tensors, "
+            f"strength={strength}, preserved={len(preserved)}, "
+            f"blended={len(shared_bare) - len(preserved)}, "
+            f"base-only copied={len(base_only)}, overlay-only dropped={len(overlay_only)}\n"
+        )
+        if overlay_only:
+            yield _log(f"Overlay-only keys dropped: {sorted(overlay_only)[:10]}\n")
+        yield {"type": "done", "status": "dry-run complete"}
+        return
+
+    meta: Dict[str, str] = dict(_read_base_metadata(base_path, preserve_loader_metadata))
+    meta.update({"ltx_merge": "baked"})
+    meta["ltx_merge_strength"] = f"{strength:.6f}"
+    meta["ltx_merge_preserve_structural"] = "1" if preserve_structural else "0"
+    meta["base_model"] = os.path.basename(base_path)
+    meta["overlay_model"] = os.path.basename(overlay_path)
+    if do_watermark:
+        wm = watermark_for(
+            architecture,
+            os.path.basename(output_path).replace(".safetensors", ""),
+            output_path,
+            bits="model-merge",
+        )
+        if wm:
+            meta.update(wm)
+    if "__spacer" not in meta:
+        meta["__spacer"] = " " * 2048
+
+    header_bytes = _build_safetensors_header(output_manifest, meta)
+    header_size = len(header_bytes)
+    tmp_output_path = output_path + ".tmp"
+    os.makedirs(os.path.dirname(tmp_output_path) or ".", exist_ok=True)
+
+    total_keys = len(output_manifest)
+    progress_every = max(1, total_keys // 100)
+    t0 = time.monotonic()
+    blended = preserved_count = copied = 0
+
+    with open(tmp_output_path, "wb") as out_f:
+        out_f.write(struct.pack("<Q", header_size))
+        out_f.write(header_bytes)
+        with safe_open(base_path, framework="pt", device="cpu") as bf, \
+             safe_open(overlay_path, framework="pt", device="cpu") as of:
+            for i, (actual, out_info) in enumerate(output_manifest.items()):
+                bare = _ltx_bare_key(actual)
+                try:
+                    if bare not in overlay_bare or bare in preserved_set:
+                        tensor = _ltx_dequantize(bf, actual, base_manifest[actual])
+                        if bare in preserved_set:
+                            preserved_count += 1
+                        else:
+                            copied += 1
+                    else:
+                        a32 = _ltx_dequantize(bf, actual, base_manifest[actual])
+                        b32 = _ltx_dequantize(of, overlay_bare[bare], overlay_manifest[overlay_bare[bare]])
+                        tensor = a32 + strength * (b32 - a32)
+                        blended += 1
+                        del a32, b32
+                except RuntimeError as exc:
+                    yield _log(f"ERROR: {exc}\n")
+                    yield {"type": "done", "status": "failed"}
+                    return
+                _write_tensor_bytes(out_f, tensor.to(_LTX_TORCH_DTYPES[out_info.dtype]))
+                del tensor
+                done = i + 1
+                if done % progress_every == 0 or done == total_keys:
+                    elapsed = time.monotonic() - t0
+                    eta = elapsed * (total_keys - done) / done
+                    yield _progress(
+                        f"ltx_blend {done}/{total_keys} tensors "
+                        f"(blended={blended}, preserved={preserved_count}, copied={copied}, "
+                        f"elapsed {_format_duration(elapsed)}, eta {_format_duration(eta)})"
+                    )
+    os.replace(tmp_output_path, output_path)
+
+    try:
+        _write_model_merge_recipe(
+            output_path, "ltx_blend", architecture, base_path, overlay_path,
+            preserve_loader_metadata, do_watermark,
+            [
+                f"Strength (B weight): {strength}",
+                f"Preserve structural layers: {'yes (LTX-2.3/2.5 preserve tables copied from base)' if preserve_structural else 'no (every shared key blended)'}",
+                f"Shared keys: {len(shared_bare)}, preserved: {len(preserved)}, blended: {len(shared_bare) - len(preserved)}",
+                f"Base-only keys copied: {len(base_only)}, overlay-only keys dropped: {len(overlay_only)}",
+                f"FP8-scaled dequantized: base {dequant_b}, overlay {dequant_o}",
+            ],
+        )
+    except OSError as exc:
+        yield _log(f"WARNING: recipe sidecar not written: {exc}\n")
+
+    yield _log(
+        f"ltx_blend complete: {total_keys} tensors "
+        f"(blended={blended}, preserved={preserved_count}, copied={copied}), "
+        f"strength={strength}, elapsed {_format_duration(time.monotonic() - t0)}, "
+        f"output={output_path}\n"
+    )
+    yield {"type": "done", "status": "finished"}
+
+
+# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -1366,6 +1661,13 @@ def run_model_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     if recipe is None:
         yield _log(f"Unknown recipe: {recipe_name!r}\n")
         yield {"type": "done", "status": "failed"}
+        return
+
+    # LTX blend is order-dependent and key-mapping based (2.3 full vs
+    # 2.5 transformer-only, prefixed vs bare keys) — handle it before
+    # the H3 fl2va/ref2va role resolution below.
+    if recipe.kind == "ltx":
+        yield from _run_ltx_blend(payload)
         return
 
     # Resolve fl2va/ref2va roles (order-agnostic for splice/delta).
@@ -1971,7 +2273,11 @@ def _read_base_metadata(file_path: str, preserve_loader_metadata: bool = True) -
 
     Hash metadata is dropped: it describes the source checkpoint, not the
     merged output, and may be a stale/placeholder value from an upstream
-    tool. Merge outputs never re-carry base hash keys.
+    tool. Merge outputs never re-carry base hash keys. Quantization
+    metadata is dropped too: merges always output float weights, so a
+    base's ``quantization.*`` / ``_quantization_metadata`` would mislabel
+    the output (same stripping as merge_custom_metadata on the quantize
+    and LoRA-merge paths).
 
     With ``preserve_loader_metadata`` disabled, only the loader-critical
     runtime keys (config/format/architecture) are inherited; everything else
@@ -1986,6 +2292,8 @@ def _read_base_metadata(file_path: str, preserve_loader_metadata: bool = True) -
     for k, v in md.items():
         k = str(k)
         if k.startswith(_INHERITED_HASH_METADATA_PREFIX) or k in _INHERITED_HASH_METADATA_KEYS:
+            continue
+        if k.startswith("quantization.") or k == "_quantization_metadata":
             continue
         if not preserve_loader_metadata and k not in _LOADER_CONFIG_KEYS:
             continue

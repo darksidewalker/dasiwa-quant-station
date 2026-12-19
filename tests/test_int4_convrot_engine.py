@@ -27,6 +27,25 @@ class Int4ConvRotEngineTests(unittest.TestCase):
     def test_only_simple_strategy_is_accepted(self):
         self.assertIn("Simple", validate_int4_convrot_request("LTX-2.3", "Optimizer-driven"))
 
+    def test_ltx25_simple_request_and_preserve_policy(self):
+        # Bare-key LTX-2.5 (ltx25_v1.1 header): structural families stay
+        # source precision, incl. the 2.5-only keyframes embedding.
+        self.assertIsNone(validate_int4_convrot_request("LTX-2.5", "Simple"))
+        self.assertIn("Simple", validate_int4_convrot_request("LTX-2.5", "Optimizer-driven"))
+        for key in (
+            "keyframes_abs_pos_embedding",
+            "adaln_single.linear.weight",
+            "audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.weight",
+            "patchify_proj.weight",
+            "proj_out.weight",
+            "transformer_blocks.47.scale_shift_table",
+            "transformer_blocks.47.attn1.to_gate_logits.weight",
+            "transformer_blocks.47.attn1.q_norm.weight",
+        ):
+            self.assertTrue(is_preserved_key("LTX-2.5", key), key)
+        self.assertFalse(is_preserved_key("LTX-2.5", "transformer_blocks.47.attn1.to_q.weight"))
+        self.assertFalse(is_preserved_key("LTX-2.5", "transformer_blocks.47.ff.net.0.proj.weight"))
+
     def test_wan22_and_krea2_simple_requests_and_preserve_policies_are_accepted(self):
         self.assertIsNone(validate_int4_convrot_request("WAN 2.2", "Simple"))
         self.assertIsNone(validate_int4_convrot_request("Krea 2", "Simple"))

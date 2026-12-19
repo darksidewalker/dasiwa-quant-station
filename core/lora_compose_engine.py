@@ -272,7 +272,7 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     raise ValueError(f"factorized LoKr input is unsupported: {pair.base_name}")
                 continue
             logical = _canonical_candidates(pair.target_candidates, pair.base_name)
-            layer_scale = effective * strategy_multiplier(spec.get("strategy") or ("All" if architecture == "LTX-2.3" else "Balanced"), classify_key(logical))
+            layer_scale = effective * strategy_multiplier(spec.get("strategy") or ("All" if architecture in ("LTX-2.3", "LTX-2.5") else "Balanced"), classify_key(logical))
             shape = ((pair.down_shape[0] * pair.up_shape[0], pair.down_shape[1] * pair.up_shape[1])
                      if pair.kind == "lokr" else (pair.up_shape[0], pair.down_shape[1]))
             layers[logical].append({

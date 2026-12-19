@@ -165,6 +165,10 @@ def run_safe_conversion(MODELS_DIR, source_path, formats, model_name, model_type
         # arch_detector, and assets.MODEL_METADATA_CONFIGS).
         "WAN 2.2":           {"flag": "--wan",               "optimizer": _OPTIMIZER_DEFAULT},
         "LTX-2.3":           {"flag": "--ltxv2",             "optimizer": _OPTIMIZER_DEFAULT},
+        # convert_to_quant 1.4.1 has no --ltxv25 flag; --ltxv2's
+        # high-precision list matches LTX-2.5's bare keys, and the local
+        # LTX-2.5 layer config (layer_config_builder) is stricter.
+        "LTX-2.5":           {"flag": "--ltxv2",             "optimizer": _OPTIMIZER_DEFAULT},
         # convert_to_quant main exposes --krea2. Keep our local layer config
         # active as the stricter source of truth for prefix/fullmatch-safe
         # structural preserves; the upstream flag is an additional safety net.
@@ -604,7 +608,8 @@ def run_safe_conversion(MODELS_DIR, source_path, formats, model_name, model_type
         # behavior, so the guard allows zero architecture flags in that
         # mode only.
         guard_errors = []
-        all_arch_flags = list(ARCH_FLAGS.values())
+        # Dedupe: LTX-2.3 and LTX-2.5 share --ltxv2 (no upstream 2.5 flag).
+        all_arch_flags = list(dict.fromkeys(ARCH_FLAGS.values()))
         present_arch = [f for f in all_arch_flags if f in cmd]
         if arch_flag is None:
             # "Not set" and verified local-only archs such as Krea 2 expect

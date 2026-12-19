@@ -42,6 +42,18 @@ MODEL_METADATA_CONFIGS = {
         "modelspec.resolution_native": "1280x720",
         "modelspec.resolution_aspect": "16:9",
     },
+    "LTX-2.5": {
+        "modelspec.title": "{model_name}",
+        "modelspec.description": "High-fidelity Image-to-Video diffusion model quantized via DaSiWa Station.",
+        "modelspec.architecture": "ltx2.5_22b",
+        "modelspec.implementation": "https://github.com/Lightricks/LTX-2",
+        "modelspec.license": "LTX-2.x Community License Agreement",
+        "modelspec.tags": "image-to-video, text-to-video, video-to-video, audio, ltx2, diffusion, DaSiWa",
+        "modelspec.resolution": "1280x720",
+        "modelspec.resolution_hints": "720p, 1080p, 480p",
+        "modelspec.resolution_native": "1280x720",
+        "modelspec.resolution_aspect": "16:9",
+    },
     "Krea 2": {
         "modelspec.title": "{model_name}",
         "modelspec.description": "Krea 2 text-to-image diffusion transformer quantized via DaSiWa Station.",

@@ -166,7 +166,7 @@ var quantCapabilities = map[string]quantCapability{
 	"Hybrid MXFP8":                  {Strategies: []string{"Optimizer-driven", "Simple"}},
 	"INT8 Tensor-wise":              {Strategies: []string{"Optimizer-driven", "Simple"}},
 	"INT8 Row-wise ConvRot Runtime": {Strategies: []string{"Optimizer-driven", "Simple"}},
-	"INT4 ConvRot Runtime":          {Architectures: []string{"WAN 2.2", "LTX-2.3", "Krea 2", "MiniMax H3"}, Strategies: []string{"Simple"}},
+	"INT4 ConvRot Runtime":          {Architectures: []string{"WAN 2.2", "LTX-2.3", "LTX-2.5", "Krea 2", "MiniMax H3"}, Strategies: []string{"Simple"}},
 	"W4A8":                          {Architectures: []string{"MiniMax H3"}, Strategies: []string{"Simple"}},
 	"W6A8":                          {Architectures: []string{"MiniMax H3"}, Strategies: []string{"Simple"}},
 	"GGUF_F32":                      {Strategies: []string{"Optimizer-driven", "Simple"}},
@@ -237,7 +237,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"format_support":     legacyFormatSupport(),
 		"quant_capabilities": quantCapabilities,
 		"architectures": []string{
-			"Not set", "WAN 2.2", "LTX-2.3", "Krea 2", "MiniMax H3", "MOSS Image", "Hunyuan Video", "Flux.2",
+			"Not set", "WAN 2.2", "LTX-2.3", "LTX-2.5", "Krea 2", "MiniMax H3", "MOSS Image", "Hunyuan Video", "Flux.2",
 			"Qwen Image", "Z-Image", "Z-Image Refiner", "Anima", "Radiance",
 			"Distillation Large", "Distillation Small", "NeRF Large", "NeRF Small",
 			"T5-XXL", "Qwen 3.5", "Mistral", "Visual", "Generic Text",
@@ -1110,6 +1110,15 @@ func (s *Server) handleModelMerge(w http.ResponseWriter, r *http.Request) {
 	if req.Recipe == "" {
 		req.Recipe = "h3_hybrid"
 	}
+	if req.Recipe == "ltx_blend" {
+		if req.Architecture == "MiniMax H3" {
+			req.Architecture = "LTX-2.3 / LTX-2.5"
+		}
+		if !containsString([]string{"LTX-2.3", "LTX-2.5", "LTX-2.3 / LTX-2.5"}, req.Architecture) {
+			writeError(w, http.StatusBadRequest, "ltx_blend requires LTX-2.3 or LTX-2.5 as architecture")
+			return
+		}
+	}
 	if req.Recipe == "h3_hybrid" {
 		if req.ModalityMode == "" {
 			req.ModalityMode = "whole"
@@ -1223,7 +1232,7 @@ func (s *Server) handleLoraMerge(w http.ResponseWriter, r *http.Request) {
 		req.OutputPath = cleanPath(req.OutputPath, req.OutputDir)
 	}
 	if req.Strategy == "" {
-		if req.Architecture == "" || req.Architecture == "LTX-2.3" {
+		if req.Architecture == "" || req.Architecture == "LTX-2.3" || req.Architecture == "LTX-2.5" {
 			req.Strategy = "All"
 		} else {
 			req.Strategy = "Balanced"

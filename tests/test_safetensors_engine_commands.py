@@ -74,6 +74,7 @@ class SafetensorsEngineCommandTests(unittest.TestCase):
             "Not set": None,
             "WAN 2.2": "--wan",
             "LTX-2.3": "--ltxv2",
+            "LTX-2.5": "--ltxv2",
             "Krea 2": "--krea2",
             "Flux.2": "--flux2",
             "Hunyuan Video": "--hunyuan",

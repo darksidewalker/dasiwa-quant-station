@@ -108,6 +108,51 @@ class LayerConfigBuilderTests(unittest.TestCase):
         key = "model.diffusion_model.transformer_blocks.0.attn1.to_q.weight"
         self.assertEqual(action_for(key), {"format": "float8_e4m3fn"})
 
+    def test_ltx25_preserve_patterns_match_bare_and_prefixed_keys(self):
+        # Verified against ltx25_v1.1-fp8_scaled.safetensors: bare keys,
+        # 48 transformer_blocks, no model.diffusion_model. prefix.
+        config, _ = build_layer_config_dict("LTX-2.5", "FP8")
+
+        keys = (
+            "adaln_single.linear.weight",
+            "audio_adaln_single.linear.weight",
+            "audio_prompt_adaln_single.linear.weight",
+            "av_ca_a2v_gate_adaln_single.linear.weight",
+            "audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_q.weight",
+            "video_embeddings_connector.transformer_1d_blocks.7.ff.net.2.proj.weight",
+            "patchify_proj.weight",
+            "proj_out.weight",
+            "audio_patchify_proj.weight",
+            "audio_proj_out.weight",
+            "transformer_blocks.0.scale_shift_table",
+            "transformer_blocks.47.attn1.to_gate_logits.weight",
+            "transformer_blocks.47.attn1.q_norm.weight",
+            "transformer_blocks.47.attn1.k_norm.weight",
+            "keyframes_abs_pos_embedding",
+        )
+        for key in keys:
+            self.assertEqual(self._action_for(config, key), {"skip": True}, key)
+            prefixed = f"model.diffusion_model.{key}"
+            self.assertEqual(self._action_for(config, prefixed), {"skip": True}, prefixed)
+
+        # Eligible linears (incl. first/last blocks — no 2.3-style block
+        # preserve for 2.5) take the base format.
+        for block in (0, 2, 47):
+            key = f"transformer_blocks.{block}.attn1.to_q.weight"
+            self.assertEqual(self._action_for(config, key), {"format": "float8_e4m3fn"}, key)
+
+    def test_ltx25_nvfp4_does_not_apply_ltx23_block_preserve(self):
+        config, _ = build_layer_config_dict("LTX-2.5", "NVFP4")
+        for block in (0, 1, 46, 47):
+            key = f"transformer_blocks.{block}.attn1.to_q.weight"
+            self.assertEqual(self._action_for(config, key), {"format": "nvfp4"}, key)
+        # Structural preserves still apply under NVFP4.
+        self.assertEqual(
+            self._action_for(config, "transformer_blocks.0.attn1.to_gate_logits.weight"),
+            {"skip": True},
+        )
+        self.assertEqual(self._action_for(config, "keyframes_abs_pos_embedding"), {"skip": True})
+
     def test_wan22_nvfp4_rescue_patterns_match_14b_moe_high_low_keys(self):
         config, _ = build_layer_config_dict("WAN 2.2", "NVFP4")
 

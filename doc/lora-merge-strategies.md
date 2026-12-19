@@ -23,6 +23,7 @@ Useful starting defaults, not universal quality claims:
 |---|---|---|---:|---:|:---:|:---:|
 | MiniMax H3 | Balanced | Balanced | 1.0 | 1.0 | yes | yes |
 | LTX-2.3 | Conservative | All | 1.0 | 1.0 | yes | yes |
+| LTX-2.5 | Conservative | All | 1.0 | 1.0 | yes | yes |
 
 Alpha normalization, per-adapter strength, global strength, and architecture strategy are applied before consensus. Effective strength is limited to ±3. Adaptive scaling and Krea 2 unchain are intentionally unavailable with checkpoint consensus because they alter the same delta semantics.
 
@@ -30,7 +31,7 @@ Alpha normalization, per-adapter strength, global strength, and architecture str
 
 **MiniMax H3 strategies** (Balanced, Motion, Visuals): classify `attn.qkv_proj`, `attn.out_proj`, `mlp.fc1`, `mlp.fc2`, token-refiner, structural/preserved, and other keys. Structural AdaLN/modulation/norm/rope and baked companion tensors remain untouched.
 
-**LTX-2.3 types** (All, Video, Audio): classify video, audio, cross-modal bridge, caption, patchify/output, norm, and other tensors. All follows normal live-LoRA behavior; Video excludes audio keys; Audio includes audio and A/V bridge keys.
+**LTX-2.3 / LTX-2.5 types** (All, Video, Audio): classify video, audio, cross-modal bridge, caption, patchify/output, norm, and other tensors. All follows normal live-LoRA behavior; Video excludes audio keys; Audio includes audio and A/V bridge keys.
 
 **WAN 2.2 strategies** (Balanced, Motion, Visuals): preserve modulation, patch embedding, norms, and baked companions. WAN has no Audio strategy.
 
@@ -48,7 +49,7 @@ Inputs may be standard safetensors LoRA (`lora_A/B` or `lora_down/up`), PEFT/Dif
 
 ## LoRA Normalize (standardizing recipes and types)
 
-`lora-normalize` (WAN 2.2 / LTX-2.3 / Krea 2 / MiniMax H3; MOSS uses the dedicated `moss-lora-convert`) rewrites any adapter into the target checkpoint's canonical key convention **without a base checkpoint**: kohya `lora_unet_*`, PEFT named adapters, `base_model.model.`/`diffusion_model.` prefixes and mixed combos are canonicalized; per-tensor alpha is folded into the B factor (the output has no alpha keys, so mixing is unambiguous). Factorized LoKr is materialized into direct LoKr (`w = B@A`, the same orientation the ComfyUI-parity kron merge assumes; t2-remixed LoKr is refused rather than guessed). Optional energy-driven SVD rewrites `.diff → LoRA` and `LoKr → LoRA` (lossy and reported). Everything else is lossless renaming/scaling — bake-equivalence is unit-tested. Auto-detection scores architecture-specific leaves. Files that are not adapters (e.g. standalone conditioning bridges) are rejected with a clear error by design.
+`lora-normalize` (WAN 2.2 / LTX-2.3 / LTX-2.5 / Krea 2 / MiniMax H3; MOSS uses the dedicated `moss-lora-convert`) rewrites any adapter into the target checkpoint's canonical key convention **without a base checkpoint**: kohya `lora_unet_*`, PEFT named adapters, `base_model.model.`/`diffusion_model.` prefixes and mixed combos are canonicalized; per-tensor alpha is folded into the B factor (the output has no alpha keys, so mixing is unambiguous). Factorized LoKr is materialized into direct LoKr (`w = B@A`, the same orientation the ComfyUI-parity kron merge assumes; t2-remixed LoKr is refused rather than guessed). Optional energy-driven SVD rewrites `.diff → LoRA` and `LoKr → LoRA` (lossy and reported). Everything else is lossless renaming/scaling — bake-equivalence is unit-tested. Auto-detection scores architecture-specific leaves. Files that are not adapters (e.g. standalone conditioning bridges) are rejected with a clear error by design.
 
 Standard LoRA output writes canonical `.lora_A.weight` and `.lora_B.weight` tensors. Scale is absorbed into the factors, so no alpha is written. SVD chooses the smallest rank meeting the requested Frobenius-energy target, bounded by Max Rank when nonzero; the cap can prevent reaching the target.
 

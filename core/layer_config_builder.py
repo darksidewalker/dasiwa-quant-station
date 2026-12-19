@@ -118,6 +118,32 @@ PRESERVE_PATTERNS = {
         # but the pattern makes audit/comparison reports accurate.
         r"^.*\.[qk]_norm($|\..*)",
     ],
+    # LTX-2.5: same AVTransformer3DModel key families as LTX-2.3 (48
+    # transformer_blocks, adaln_single variants, audio/video
+    # embeddings_connector, patchify_proj/proj_out, scale_shift_table,
+    # to_gate_logits, qk_norm), verified against the bare-key
+    # ltx25_v1.1-fp8_scaled header (5,789 tensors, no
+    # model.diffusion_model. prefix, no vae/audio_vae/vocoder modules).
+    # convert-to-quant 1.4.1 has no --ltxv25 flag; --ltxv2's
+    # high-precision list matches these bare keys, and this table is
+    # the stricter local source of truth. Differences vs 2.3:
+    # keyframes_abs_pos_embedding (new, use_keyframes_abs_pos_embedding)
+    # and no caption_projection module. The 2.3 NVFP4 first/last-block
+    # preserve is NOT carried over: the 2.5 fp8 example packs part of
+    # every block, and no 2.5 NVFP4 reference exists.
+    "LTX-2.5": [
+        r"^.*(^|\.)[^.]*adaln_single\..*",
+        r"^.*(^|\.)(audio|video)_embeddings_connector\..*",
+        r"^.*(^|\.)caption_projection\..*",
+        r"^.*(^|\.)patchify_proj($|\..*)",
+        r"^.*(^|\.)proj_out($|\..*)",
+        r"^.*(^|\.)audio_patchify_proj($|\..*)",
+        r"^.*(^|\.)audio_proj_out($|\..*)",
+        r"^.*scale_shift_table.*",
+        r"^.*\.to_gate_logits($|\..*)",
+        r"^.*\.[qk]_norm($|\..*)",
+        r"^.*(^|\.)keyframes_abs_pos_embedding($|\..*)",
+    ],
     "MOSS Image": [
         # Verified against openmoss/MOSS-Image-SFT (mossImage_sft_bf16):
         # rope band table, per-block norms and QK norms, timestep/video-head
@@ -243,6 +269,9 @@ RESCUE_PATTERNS = {
     # blocks 0, 1, 46, and 47 remain BF16. Keep LTX rescue empty and add the
     # official block-range preserve below only for the NVFP4 base format.
     "LTX-2.3": [],
+    # LTX-2.5: same as 2.3 — no FP8 rescue tier; structural layers stay
+    # at source precision and eligible linears take the base format.
+    "LTX-2.5": [],
     "WAN 2.2": [
         # WAN 2.2 I2V/T2V 14B MoE high/low checkpoints use split q/k/v/o
         # projections. Public NVFP4-mixed 14B I2V checkpoints keep attn.v and

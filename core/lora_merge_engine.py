@@ -48,12 +48,18 @@ def _get_profile(arch: str):
             strategy_multiplier as strat_mult,
         )
         return is_preserved, classify, strat_mult
+    # LTX-2.5 shares LTX-2.3's leaf key names (verified against the
+    # ltx25_v1.1 header); classification/strategies are leaf-based, but
+    # the preserve gate uses the 2.5 table (keyframes_abs_pos_embedding).
     # Default to LTX-2.3 (original behaviour).
     from utils.ltx23_layer_profiles import (
         classify_ltx23_key as classify,
-        is_ltx23_preserved_key as is_preserved,
         strategy_multiplier as strat_mult,
     )
+    if arch == "LTX-2.5":
+        from utils.ltx23_layer_profiles import is_ltx25_preserved_key as is_preserved
+    else:
+        from utils.ltx23_layer_profiles import is_ltx23_preserved_key as is_preserved
     return is_preserved, classify, strat_mult
 
 
@@ -71,7 +77,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     output_path = os.path.realpath(os.path.expanduser(payload.get("output_path") or _default_output_path(payload)))
     loras = payload.get("loras") or []
     architecture = payload.get("architecture") or "LTX-2.3"
-    default_strategy = "All" if architecture == "LTX-2.3" else "Balanced"
+    default_strategy = "All" if architecture in ("LTX-2.3", "LTX-2.5") else "Balanced"
     strategy = payload.get("strategy") or default_strategy
     global_strength = float(1.0 if payload.get("global_strength") is None else payload["global_strength"])
     # Default to ComfyUI parity: live LoRA application does not renormalize

@@ -754,7 +754,11 @@ function refreshModelMergeHint() {
   // Recipe descriptions live in the field info dialogs; this slot carries
   // only selection warnings.
   let text = "", warn = false;
-  if (state.architecture !== "MiniMax H3") {
+  const ltxRecipe = $("mm-recipe").value === "ltx_blend";
+  if (ltxRecipe && !["LTX-2.3", "LTX-2.5"].includes(state.architecture)) {
+    warn = true;
+    text = "LTX Blend requires LTX-2.3 or LTX-2.5 as the architecture (base owns the output layout).";
+  } else if (!ltxRecipe && state.architecture !== "MiniMax H3") {
     warn = true;
     text = "MiniMax H3 model merge requires two MiniMax H3 checkpoints. " +
       "Select MiniMax H3 as the architecture (or pick an H3 checkpoint in the Source panel).";
@@ -826,7 +830,9 @@ function updateDeltaOptionsVisibility() {
   const hybridWrap = $("mm-hybrid-options");
   const deltaWrap = $("mm-delta-options");
   if (hybridWrap) hybridWrap.style.display = $("mm-recipe").value === "h3_hybrid" ? "" : "none";
-  if (deltaWrap) deltaWrap.style.display = ["h3_delta", "h3_graviton"].includes($("mm-recipe").value) ? "" : "none";
+  if (deltaWrap) deltaWrap.style.display = ["h3_delta", "h3_graviton", "ltx_blend"].includes($("mm-recipe").value) ? "" : "none";
+  const rankField = $("mm-rank")?.closest("label");
+  if (rankField) rankField.style.display = $("mm-recipe").value === "ltx_blend" ? "none" : "";
   const allowQuantWrap = $("mm-allow-quant-wrap");
   if (allowQuantWrap) allowQuantWrap.style.display = $("mm-recipe").value === "h3_graviton" ? "" : "none";
 }
@@ -835,6 +841,7 @@ const MM_RECIPE_DEFAULTS = {
   h3_hybrid:   { rank: 1024, strength: 1 },   // rank/strength ignored by hybrid
   h3_delta:    { rank: 0,    strength: 1 },   // 0 = exact full delta
   h3_graviton: { rank: -1,   strength: 0.5 }, // docs-recommended auto GD threshold, balanced mix
+  ltx_blend:   { rank: 0,    strength: 0.5 }, // rank unused; strength = overlay weight, clamped 0-1
 };
 
 function applyMmRecipeDefaults(recipe) {
@@ -876,6 +883,10 @@ const MM_INFO_CONTENT = {
         ["1.0", "Full delta - RECOMMENDED (0 counts as 1.0)."],
         ["0.5", "Blends halfway back toward the base."],
         [">1.0", "Delta extrapolation - NOT recommended: AdaLN/timestep over-scaling caused black-video regressions."],
+      ],
+      ltx_blend: [
+        ["s", "Weight of the overlay (second checkpoint). Clamped to 0-1; 0 counts as unset -> 0.5 balanced mix. Output keeps the base's layout/dtypes."],
+        ["0.5", "Balanced 2.3/2.5 mix - start here, A/B render against both parents."],
       ],
     },
     note: "Ranges are guidance, not measured optima - A/B renders against BOTH parents are the acceptance test. Source: doc/graviton-whitepaper.md.",
@@ -992,12 +1003,15 @@ async function startModelMerge() {
   if (!base) return log("Pick a base (fl2va) checkpoint in the Source panel first.\n");
   if (!overlay) return log("Pick an overlay (ref2va) checkpoint in the Model Merge sidebar first.\n");
   const dryRun = $("mm-dry-run").checked;
-  if (state.architecture !== "MiniMax H3") {
+  const recipe = $("mm-recipe").value;
+  if (recipe === "ltx_blend" && !["LTX-2.3", "LTX-2.5"].includes(state.architecture)) {
+    return log("LTX Blend needs LTX-2.3 or LTX-2.5 as the architecture. Pick an LTX checkpoint or set the architecture to LTX-2.3 / LTX-2.5.\n");
+  }
+  if (recipe !== "ltx_blend" && state.architecture !== "MiniMax H3") {
     return log("MiniMax H3 model merge needs MiniMax H3 as the architecture. Pick an H3 checkpoint or set the architecture to MiniMax H3.\n");
   }
   const outputName = $("model-name").value.trim();
   if (!dryRun && !outputName) return log("Enter a Display Name before writing a merged checkpoint.\n");
-  const recipe = $("mm-recipe").value;
   let rank = 0;
   let strength = 1.0;
   let blockRangeStart = 30;
@@ -1011,13 +1025,13 @@ async function startModelMerge() {
   let audioOutFromOverlay = false;
   const allowQuantized = recipe === "h3_graviton" && $("mm-allow-quant").checked;
   const preserveStructural = $("mm-preserve-structural").checked;
-  if (recipe === "h3_delta" || recipe === "h3_graviton") {
+  if (recipe === "h3_delta" || recipe === "h3_graviton" || recipe === "ltx_blend") {
     const r = parseInt($("mm-rank").value, 10);
     const minRank = recipe === "h3_graviton" ? -1 : 0;
     rank = Number.isFinite(r) && r >= minRank ? r : (recipe === "h3_graviton" ? 64 : 0);
     const s = parseFloat($("mm-strength").value);
-    strength = Number.isFinite(s) && s > 0 ? s : (recipe === "h3_graviton" ? 0.5 : 1.0);
-    if (recipe === "h3_graviton" && strength > 1) strength = 1;
+    strength = Number.isFinite(s) && s > 0 ? s : (recipe === "h3_graviton" || recipe === "ltx_blend" ? 0.5 : 1.0);
+    if ((recipe === "h3_graviton" || recipe === "ltx_blend") && strength > 1) strength = 1;
   } else if (recipe === "h3_hybrid") {
     const bs = parseInt($("mm-block-start").value, 10);
     blockRangeStart = Number.isFinite(bs) && bs >= 0 ? bs : 30;
@@ -1040,7 +1054,7 @@ async function startModelMerge() {
   $("start").disabled = true;
   $("stop").disabled = false;
   setStatus(dryRun ? "Starting model merge dry run" : "Starting model merge");
-  log(`\nStarting ${dryRun ? "model merge dry run" : "model merge"} (recipe ${recipe}${["h3_delta", "h3_graviton"].includes(recipe) ? `, rank ${rank}, strength ${strength}` : ""}, output "${outputName || "(dry run)"}")...\n`);
+  log(`\nStarting ${dryRun ? "model merge dry run" : "model merge"} (recipe ${recipe}${recipe === "ltx_blend" ? `, strength ${strength}` : ["h3_delta", "h3_graviton"].includes(recipe) ? `, rank ${rank}, strength ${strength}` : ""}, output "${outputName || "(dry run)"}")...\n`);
 
   try {
     const data = await api("/api/model-merge", {

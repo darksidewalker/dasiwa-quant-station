@@ -34,6 +34,16 @@ ARCH_MARKERS = {
         # Diffusers attention naming
         re.compile(r"transformer_blocks\.\d+\.attn\d+\.to_v"),
     ],
+    "LTX-2.5": [
+        # LTX-2.5 ships bare keys (no model.diffusion_model. prefix) and
+        # adds keyframes_abs_pos_embedding (use_keyframes_abs_pos_embedding).
+        # Verified against ltx25_v1.1-fp8_scaled.safetensors. The generic
+        # LTX patterns (adaln_single, connectors, attn.to_v) are shared
+        # with 2.3, so _detect_architecture_from_keys disambiguates the
+        # LTX family by the keyframes marker / prefix (see below).
+        re.compile(r"^keyframes_abs_pos_embedding$"),
+        re.compile(r"^transformer_blocks\."),
+    ],
     "WAN 2.2": [
         # WAN keys are naked (no model.diffusion_model. prefix).
         # Split q/k/v/o (never fused) is the giveaway.
@@ -177,6 +187,18 @@ def detect_architecture(safetensors_path):
     
     Errors raised by file I/O are propagated to the caller.
     """
+    # Metadata is the authoritative LTX version signal when present
+    # (e.g. model_version: "2.5.0" on ltx25_v1.1-fp8_scaled).
+    try:
+        from safetensors import safe_open
+        with safe_open(safetensors_path, framework="pt", device="cpu") as f:
+            version = str(f.metadata().get("model_version", ""))
+    except Exception:
+        version = ""
+    if version.startswith("2.5"):
+        return "LTX-2.5", [f"Detected LTX-2.5: model_version={version}"]
+    if version.startswith("2.3"):
+        return "LTX-2.3", [f"Detected LTX-2.3: model_version={version}"]
     keys = _read_keys_only(safetensors_path)
     return _detect_architecture_from_keys(keys, os.path.basename(safetensors_path))
 
@@ -201,6 +223,19 @@ def _detect_architecture_from_keys(keys, basename):
         log.append("No known architecture markers matched")
         return "UNKNOWN", log
     
+    # LTX family disambiguation: 2.3 and 2.5 share the generic patterns
+    # (adaln_single / connectors / attn.to_v). The keyframes embedding is
+    # 2.5-only; a model.diffusion_model. prefix is 2.3. A bare-key file
+    # with neither stays AMBIGUOUS (allowed with a warning, user picks).
+    if matches and set(matches) <= {"LTX-2.3", "LTX-2.5"} and len(matches) > 1:
+        if any(k == "keyframes_abs_pos_embedding" for k in keys):
+            log.append("Detected LTX-2.5: keyframes_abs_pos_embedding present")
+            return "LTX-2.5", log
+        if any(k.startswith("model.diffusion_model.transformer_blocks.") for k in keys):
+            log.append("Detected LTX-2.3: model.diffusion_model. prefix present")
+            return "LTX-2.3", log
+        # fall through to the ambiguous report below
+
     if len(matches) == 1:
         arch = next(iter(matches))
         n_markers = len(matches[arch])

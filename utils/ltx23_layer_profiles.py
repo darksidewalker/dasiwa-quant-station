@@ -5,10 +5,20 @@ from core.layer_config_builder import PRESERVE_PATTERNS, BAKED_VAE_PATTERNS
 
 
 _PRESERVE_RX = [re.compile(p) for p in PRESERVE_PATTERNS["LTX-2.3"] + BAKED_VAE_PATTERNS]
+# LTX-2.5 adds keyframes_abs_pos_embedding; everything else is shared.
+_LTX25_PRESERVE_RX = [re.compile(p) for p in PRESERVE_PATTERNS["LTX-2.5"] + BAKED_VAE_PATTERNS]
 
 
 def is_ltx23_preserved_key(key: str) -> bool:
-    if any(rx.search(key) for rx in _PRESERVE_RX):
+    return _is_preserved(key, _PRESERVE_RX)
+
+
+def is_ltx25_preserved_key(key: str) -> bool:
+    return _is_preserved(key, _LTX25_PRESERVE_RX)
+
+
+def _is_preserved(key: str, rx_list) -> bool:
+    if any(rx.search(key) for rx in rx_list):
         return True
     # Quantization preserve table sees module names such as `.to_gate_logits`,
     # while LoRA merge targets the concrete `.to_gate_logits.weight` tensor.

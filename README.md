@@ -39,7 +39,7 @@ Detailed reference material lives in the [doc/](doc/) folder — linked from eac
 | GGUF conversion | F32/BF16/F16/Q8_0/Q6_K/Q5_K/Q4_K/Q3_K/Q2_K via `ggufy` with sensitivity maps for video tensor preservation |
 | H3 LoRA conversion | **Diffusers → H3**: converts Diffusers-format MiniMax H3 LoRAs (`transformer_blocks.N.attn.to_q`…) to ComfyUI-native H3 keys, exactly or SVD re-ranked |
 | LoRA merge | Architecture-aware additive, consensus, or opt-in GRAVITON checkpoint baking plus base-free LoRA-to-LoRA composition with standard LoRA or direct LoKr output; MiniMax H3, LTX-2.3, WAN 2.2, Krea 2 and MOSS Image profiles, split q/k/v fan-in onto fused-QKV bases, per-adapter strength, dry-run, strict matching, and a partial-match safety gate |
-| Layer safety | Verified preserve/rescue tables for WAN 2.2, LTX-2.3, and Krea 2. Baked VAE/text/audio companion preservation for full checkpoints |
+| Layer safety | Verified preserve/rescue tables for WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3, and MOSS Image. Baked VAE/text/audio companion preservation for full checkpoints |
 | Metadata tools | Preview, read, inject modelspec metadata. In-place header rewrite (avoids GB-scale full rewrites). EC-based `modelspec.watermark` provenance (only-you-can-decode). Stale source hashes (`civitai.hash.*`, `modelspec.hash_sha256`) are dropped from generated outputs — they describe the source checkpoint, not the quant/merge result. **Loader metadata preservation** — per-run checkbox (on by default) that keeps loader-critical `__metadata__` (config, architecture, implementation, runtime quant layout) from the source checkpoint through quantization, LoRA merge, and model merge; the generated layout always wins over stale source layout, and unsupported quantized merge sources fail closed |
 | Diagnostics | 5D tensor scanner, pattern audit, LoRA shape-mismatch detection with ratio analysis |
 | Hardware monitor | Real-time CPU%, RAM, GPU%, VRAM bars with 5-second polling |
@@ -87,7 +87,7 @@ Models are loaded from `$DASIWA_MODELS_DIR` (if set), `~/models`, or `<project-r
 | NVFP4 HQ | MiniMax H3 VRAM + quality balance (mixed NVFP4 profile) |
 | MXFP8 | Blackwell microscaling (SM >= 10.0 required) |
 | Hybrid MXFP8 | Ada + Blackwell compatibility |
-| INT4 ConvRot | Maximum compression (LTX-2.3, WAN 2.2, Krea 2, MiniMax H3) |
+| INT4 ConvRot | Maximum compression (LTX-2.3, LTX-2.5, WAN 2.2, Krea 2, MiniMax H3) |
 | W4A8 | MiniMax H3 reference low-bit (asym_w4a8_int8) |
 | W6A8 | MiniMax H3 uniform 6-bit weights / INT8 activations, group 32, ConvRot 256 |
 | INT8 Tensor-wise | Safer INT8 path for broad ComfyUI compatibility |
@@ -98,15 +98,18 @@ Full per-format details (notes, strategy/source requirements) are in [doc/choosi
 
 ### Support Matrix
 
-An architecture marked with 🔒 has locally verified preserve/rescue tables. Others rely on upstream `convert_to_quant` preset skip rules. GGUF always applies sensitivity maps for 🔒 architectures; Q1_0 is disabled.
+An architecture marked with 🔒 has locally verified preserve/rescue tables. Others rely on upstream `convert_to_quant` preset skip rules. GGUF sensitivity maps are generated for every architecture (local preserve/rescue tables for 🔒 architectures, baked-companion patterns otherwise); Q1_0 is disabled.
+
+Diffusion architectures only. The text-encoder presets (T5-XXL, Qwen 3.5, Mistral, Visual, Generic Text) and `Not set` also quantize via upstream `convert_to_quant` presets only — no local layer tables — and are not listed here.
 
 | Architecture | FP8 | NVFP4 | NVFP4 HQ | MXFP8 | Hybrid MXFP8 | INT4 ConvRot | W4A8 | W6A8 | INT8 Tensor-wise | INT8 ConvRot RT | GGUF |
 |-------------|:---:|:-----:|:--------:|:-----:|:------------:|:------------:|:----:|:----:|:----------------:|:---------------:|:----:|
 | WAN 2.2 🔒 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | LTX-2.3 🔒 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
+| LTX-2.5 🔒² | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | Krea 2 🔒 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | MiniMax H3 🔒 | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; | &#x2705; |
-| MOSS Image 🔒¹ | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x274C; |
+| MOSS Image 🔒¹ | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x26A0; |
 | Flux.2 | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | Hunyuan Video | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | Qwen Image | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
@@ -119,22 +122,24 @@ An architecture marked with 🔒 has locally verified preserve/rescue tables. Ot
 | NeRF Large | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 | NeRF Small | &#x2705; | &#x2705; | &#x274C; | &#x2705; | &#x2705; | &#x274C; | &#x274C; | &#x274C; | &#x2705; | &#x2705; | &#x2705; |
 
-¹ MOSS Image is layer-config-only (no upstream preset). INT8 Row-wise ConvRot Runtime is verified end-to-end (ComfyUI load + forward vs BF16); the other ✅ formats use the same layer config but are not yet loader-verified. GGUF has no MOSS sensitivity/convert mapping yet.
+² LTX-2.5: preserve table verified against the `ltx25_v1.1-fp8_scaled` header (bare keys, 48 blocks, incl. `keyframes_abs_pos_embedding`). convert-to-quant 1.4.1 has no `--ltxv25` flag, so `--ltxv2` is reused with the stricter local layer config; not yet loader-verified end-to-end.
+
+¹ MOSS Image is layer-config-only (no upstream preset). INT8 Row-wise ConvRot Runtime is verified end-to-end (ComfyUI load + forward vs BF16); the other ✅ formats use the same layer config but are not yet loader-verified. ⚠️ GGUF uses the MOSS preserve patterns for its sensitivity map but has not been loader-verified end-to-end yet.
 
 ### Workflow modes
 
 | Mode | Input → output | Architectures |
 |------|----------------|---------------|
 | Quantize | checkpoint → quantized checkpoint (formats above) | per Support Matrix |
-| LoRA Merge | checkpoint + adapters → baked checkpoint | GRAVITON: all listed architecture presets; four dedicated preservation/strategy profiles: WAN 2.2, LTX-2.3, Krea 2, MiniMax H3 |
+| LoRA Merge | checkpoint + adapters → baked checkpoint | GRAVITON: all listed architecture presets; dedicated preservation/strategy profiles: WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3 |
 | Merge LoRAs | adapters → one reusable LoRA/LoKr | any |
 | LoRA Extract | two checkpoints → LoRA | any; H3 adds full/pruned recipes |
 | H3 Prune | full H3 checkpoint → pruned H3 checkpoint | MiniMax H3 only |
 | Convert Adapter | full-width H3 adapter → pruned-gauge adapter | MiniMax H3 only |
 | Diffusers → H3 | Diffusers-format H3 LoRA → ComfyUI-native H3 LoRA (exact or SVD re-rank) | MiniMax H3 only |
-| Normalize LoRA | any adapter → canonical adapter (checkpoint-native keys, alpha folded, factorized LoKr materialized; MOSS split q/k/v → exact fused QKV) | WAN 2.2, LTX-2.3, Krea 2, MiniMax H3, MOSS Image |
+| Normalize LoRA | any adapter → canonical adapter (checkpoint-native keys, alpha folded, factorized LoKr materialized; MOSS split q/k/v → exact fused QKV) | WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3, MOSS Image |
 | Queue | any of the above, added with **+ Queue**, run one after another with a per-item report | all modes |
-| Model Merge | two H3 checkpoints → merged checkpoint | MiniMax H3 only |
+| Model Merge | two checkpoints → merged checkpoint | MiniMax H3 (three recipes); LTX-2.3 × LTX-2.5 (`ltx_blend`) |
 
 If an INT8 model produces pixel clutter, first try **INT8 Tensor-wise**. W4A8, W6A8 and NVFP4 HQ are MiniMax H3 only.
 
@@ -146,17 +151,17 @@ This table describes the **Quantize** tab (not the separate LoRA/Model Merge str
 
 | Target format | Optimizer-driven | Simple | Architecture restriction |
 |---------------|:----------------:|:------:|--------------------------|
-| FP8 | Yes | Yes | Any listed architecture |
-| NVFP4 | Yes | Yes | Any listed architecture |
+| FP8 | Yes | Yes | Any architecture (incl. text-encoder presets) |
+| NVFP4 | Yes | Yes | Any architecture (incl. text-encoder presets) |
 | NVFP4 HQ | Yes | Yes | MiniMax H3 only |
-| MXFP8 | Yes | Yes | Any listed architecture |
-| Hybrid MXFP8 | Yes | Yes | Any listed architecture |
-| INT8 Tensor-wise | Yes | Yes | Any listed architecture |
-| INT8 Row-wise ConvRot Runtime | Yes | Yes | Any listed architecture |
-| INT4 ConvRot Runtime | No | Yes | WAN 2.2, LTX-2.3, Krea 2, MiniMax H3 |
+| MXFP8 | Yes | Yes | Any architecture (incl. text-encoder presets) |
+| Hybrid MXFP8 | Yes | Yes | Any architecture (incl. text-encoder presets) |
+| INT8 Tensor-wise | Yes | Yes | Any architecture (incl. text-encoder presets) |
+| INT8 Row-wise ConvRot Runtime | Yes | Yes | Any architecture (incl. text-encoder presets) |
+| INT4 ConvRot Runtime | No | Yes | WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3 |
 | W4A8 | No | Yes | MiniMax H3 only |
 | W6A8 | No | Yes | MiniMax H3 only |
-| GGUF F32/BF16/F16 and Q8_0/Q6_K/Q5_K/Q4_K/Q3_K/Q2_K | Accepted, ignored | Accepted, ignored | Any listed architecture |
+| GGUF F32/BF16/F16 and Q8_0/Q6_K/Q5_K/Q4_K/Q3_K/Q2_K | Accepted, ignored | Accepted, ignored | Any architecture (incl. text-encoder presets) |
 
 For safetensors formats using `convert_to_quant`, **Optimizer-driven** enables its optimizer-based rounding; **Simple** uses its deterministic `--simple` path. INT4 ConvRot, W4A8 and W6A8 have separate deterministic backends and require **Simple**. GGUF uses `ggufy --datatype`, not either strategy; its output is the same regardless of the mode selection. In a batch with several formats, the selected strategy must be accepted by **every** format (so adding INT4 ConvRot, W4A8 or W6A8 requires Simple). These are request/implementation capabilities, not a guarantee that every checkpoint or inference runtime is compatible; see [format requirements](doc/choosing-formats.md).
 
@@ -223,7 +228,7 @@ This is an experimental community-derived method, not an inference-validated qua
 7. Shape-mismatch diagnostics automatically detect LoRAs trained on different hidden dimensions and warn before merge
 8. The **Display & Output Name** field in the Source panel sets the merged output filename (shared across all merge modes). Start the merge from the sidebar **Start Merge** button
 
-Per-architecture strategy presets (LTX-2.3 All/Video/Audio, WAN 2.2 Balanced/Motion/Visuals, Krea 2 Balanced/Style/Content/Detail, MiniMax H3 Balanced/Motion/Visuals, MOSS Image Balanced/Attention/Feed-forward), supported LoRA formats, fused-QKV fan-in, the partial-match safety gate, consensus presets, and recipe reload are documented in [doc/lora-merge-strategies.md](doc/lora-merge-strategies.md).
+Per-architecture strategy presets (LTX-2.3/LTX-2.5 All/Video/Audio, WAN 2.2 Balanced/Motion/Visuals, Krea 2 Balanced/Style/Content/Detail, MiniMax H3 Balanced/Motion/Visuals, MOSS Image Balanced/Attention/Feed-forward), supported LoRA formats, fused-QKV fan-in, the partial-match safety gate, consensus presets, and recipe reload are documented in [doc/lora-merge-strategies.md](doc/lora-merge-strategies.md).
 
 ### H3 pruning and coordinate-bound adapters
 
@@ -272,13 +277,13 @@ Pick the **Diffusers LoRA**, optionally the native **Target checkpoint** (verifi
 
 ## Model Merge (model-level)
 
-A model-level merge — not LoRA math. Three recipes: **Hybrid MiniMax H3** (fl2va base + ref2va overlay, roles auto-detected), **Delta-fused MiniMax H3** (full ref2va − fl2va delta fused, rank-cappable), and **GRAVITON MiniMax H3** (geodesic rank-adaptive vector interpolation: spectral denoise incl. Gavish-Donoho auto rank + pre-geodesic sign mediation + polar per-row rows, order-dependent A×B, unquantized sources — or QuantStation W6A8 packs dequantized in-engine via comfy_kitchen behind an opt-in flag). Community overlays wrapped in the standard `model.diffusion_model.` prefix (and F16/BF16/F32 dtype mixes between the two files) are accepted automatically; the base dtype wins in the output. **Structural-layer preserve (on by default for delta + GRAVITON)** copies the conditioning-critical keys (adaln timestep table and projections, norms, rope, final output head, token refiner, patch/conditioning projections) from the base instead of blending them, so community overlays using foreign fold-mode parameterizations cannot poison merged conditioning. Full details: [doc/model-merge.md](doc/model-merge.md).
+A model-level merge — not LoRA math. Four recipes: **LTX Blend** (LTX-2.3 × LTX-2.5: order-dependent, base layout/dtypes, structural keys and base-only companions copied from base, shared keys blended `W = A + s·(B − A)` in fp32, FP8-scaled inputs dequantized), plus **Hybrid MiniMax H3** (fl2va base + ref2va overlay, roles auto-detected), **Delta-fused MiniMax H3** (full ref2va − fl2va delta fused, rank-cappable), and **GRAVITON MiniMax H3** (geodesic rank-adaptive vector interpolation: spectral denoise incl. Gavish-Donoho auto rank + pre-geodesic sign mediation + polar per-row rows, order-dependent A×B, unquantized sources — or QuantStation W6A8 packs dequantized in-engine via comfy_kitchen behind an opt-in flag). Community overlays wrapped in the standard `model.diffusion_model.` prefix (and F16/BF16/F32 dtype mixes between the two files) are accepted automatically; the base dtype wins in the output. **Structural-layer preserve (on by default for delta + GRAVITON)** copies the conditioning-critical keys (adaln timestep table and projections, norms, rope, final output head, token refiner, patch/conditioning projections) from the base instead of blending them, so community overlays using foreign fold-mode parameterizations cannot poison merged conditioning. Full details: [doc/model-merge.md](doc/model-merge.md).
 
 ---
 
 ## Architecture And Preservation
 
-The architecture selection controls the `convert_to_quant` preset and, for verified models, DaSiWa's local preservation table (WAN 2.2, LTX-2.3, Krea 2, MiniMax H3, MOSS Image). Unverified architectures fall back to upstream preset skip rules. The layer preservation model — **PRESERVE_PATTERNS** (skip), **RESCUE_PATTERNS** (FP8 bump on lower-bit bases), **BAKED_VAE_PATTERNS** (unconditional companion-module skip) — is explained in [doc/architecture-and-preservation.md](doc/architecture-and-preservation.md).
+The architecture selection controls the `convert_to_quant` preset and, for verified models, DaSiWa's local preservation table (WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3, MOSS Image). Unverified architectures fall back to upstream preset skip rules. The layer preservation model — **PRESERVE_PATTERNS** (skip), **RESCUE_PATTERNS** (FP8 bump on lower-bit bases), **BAKED_VAE_PATTERNS** (unconditional companion-module skip) — is explained in [doc/architecture-and-preservation.md](doc/architecture-and-preservation.md).
 
 ---
 

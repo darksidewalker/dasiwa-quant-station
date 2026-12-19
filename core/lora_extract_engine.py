@@ -104,7 +104,16 @@ def _adapter_module(key: str) -> str:
 def _svd_factors(delta: torch.Tensor, energy: float, min_rank: int, max_rank: int) -> Tuple[torch.Tensor, torch.Tensor, int, float]:
     if delta.ndim != 2:
         raise ValueError(f"LoRA extraction supports only 2-D tensors, got {list(delta.shape)}")
-    u, singular, vh = torch.linalg.svd(delta.to(dtype=torch.float32), full_matrices=False)
+    # Dense SVD of LTX-scale deltas (4096x4096, adaln_single 36864x4096)
+    # takes minutes-to-hours on CPU; CUDA is ~100x faster when present.
+    # Falls back to CPU when CUDA is unavailable or the decomposition fails.
+    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    try:
+        u, singular, vh = torch.linalg.svd(delta.to(device=device, dtype=torch.float32), full_matrices=False)
+    except RuntimeError:
+        if device.type != "cuda":
+            raise
+        u, singular, vh = torch.linalg.svd(delta.to(dtype=torch.float32), full_matrices=False)
     total = singular.square().sum()
     if not torch.isfinite(total) or total <= 0:
         return torch.empty((0, delta.shape[1]), dtype=torch.bfloat16), torch.empty((delta.shape[0], 0), dtype=torch.bfloat16), 0, 1.0
@@ -115,8 +124,8 @@ def _svd_factors(delta: torch.Tensor, energy: float, min_rank: int, max_rank: in
         rank = min(rank, max_rank)
     rank = min(rank, singular.numel())
     root = singular[:rank].sqrt()
-    down = (root[:, None] * vh[:rank]).to(dtype=torch.bfloat16).contiguous()
-    up = (u[:, :rank] * root[None, :]).to(dtype=torch.bfloat16).contiguous()
+    down = (root[:, None] * vh[:rank]).to(device="cpu", dtype=torch.bfloat16).contiguous()
+    up = (u[:, :rank] * root[None, :]).to(device="cpu", dtype=torch.bfloat16).contiguous()
     actual = float(retained[rank - 1].item())
     return down, up, rank, actual
 
