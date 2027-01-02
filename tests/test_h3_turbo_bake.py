@@ -24,7 +24,7 @@ def test_complete_bakes_adaln_bias_and_final_without_relaxing_default():
         assert events[-1]['status'] == 'finished'
         for value in load_file(str(out)).values():
             torch.testing.assert_close(value, torch.full_like(value, -0.5))
-        assert 'H3 Turbo complete: yes' in Path(str(out) + '.txt').read_text()
+        assert 'H3 Turbo complete: yes' in Path(out).with_suffix('.txt').read_text()
 
 
 @pytest.mark.parametrize('arch,algorithm', [('WAN 2.2', 'additive'), ('MiniMax H3', 'consensus')])

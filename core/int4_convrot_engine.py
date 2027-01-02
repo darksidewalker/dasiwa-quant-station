@@ -13,6 +13,7 @@ from safetensors import safe_open
 
 from core.layer_config_builder import BAKED_VAE_PATTERNS, PRESERVE_PATTERNS
 from core.metadata_manager import inject_metadata, merge_custom_metadata, read_source_metadata
+from core.output_naming import FORMAT_TAGS, quant_stem
 from core.safetensors_engine import write_quant_recipe
 from utils.arch_detector import verify_architecture_match
 from utils.ltx23_layer_profiles import is_ltx23_preserved_key
@@ -124,7 +125,10 @@ def run_int4_convrot_conversion(output_dir: str, source_path: str, model_name: s
             yield "Refusing lossy/re-quantized source; use BF16/FP16 source.\n", "Aborted: lossy source"
             return
 
-    output_path = os.path.join(output_dir, f"{model_name}_int4_convrot.safetensors")
+    output_path = os.path.join(output_dir, f"{quant_stem(model_name, FORMAT_TAGS['INT4 ConvRot'])}.safetensors")
+    if os.path.realpath(output_path) == os.path.realpath(source_path):
+        yield "Output would overwrite the source; choose another Display & Output Name.\n", "Aborted: output aliases source"
+        return
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     spool_path = None
     tmp_output = output_path + ".tmp"

@@ -31,7 +31,7 @@ class LoraComposeEngineTests(unittest.TestCase):
                 "loras": [{"path": str(a), "strength": 1.0}, {"path": str(b), "strength": 1.0}],
                 "architecture": "MiniMax H3", "output_path": str(out),
                 "output_adapter": "lora", "output_rank": 2, "frobenius_energy": 1.0,
-                "consensus_preset": "neutral", "dry_run": False,
+                "dry_run": False,
             })
             tensors = load_file(str(out))
             down = tensors["diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight"]
@@ -41,7 +41,7 @@ class LoraComposeEngineTests(unittest.TestCase):
             self.assertEqual(events[-1]["status"], "finished")
             progress = [event for event in events if event.get("type") == "progress"]
             self.assertEqual(progress[-1]["text"], "Merge adapters: 1/1 layers (100%) · writing LORA")
-            recipe = Path(str(out) + ".txt").read_text()
+            recipe = Path(out).with_suffix('.txt').read_text()
             self.assertIn("Reconstruction recap (numerical estimate, not inference-verified)", recipe)
             self.assertIn("Requested energy: 100.0%", recipe)
             self.assertIn("Retained energy below target: 0/1", recipe)
@@ -83,13 +83,13 @@ class LoraComposeEngineTests(unittest.TestCase):
             self._events({
                 "loras": [{"path": str(a)}, {"path": str(b)}], "architecture": "MiniMax H3",
                 "output_path": str(out), "output_adapter": "lokr",
-                "consensus_preset": "balanced", "dry_run": False,
+                "dry_run": False,
             })
             tensors = load_file(str(out))
             self.assertIn("diffusion_model.blocks.0.attn.qkv_proj.lokr_w1", tensors)
             self.assertIn("diffusion_model.blocks.0.attn.qkv_proj.lokr_w2", tensors)
             self.assertFalse(any(key.endswith(".alpha") for key in tensors))
-            recap = Path(str(out) + ".txt").read_text().split("Layer report:", 1)[0]
+            recap = Path(out).with_suffix('.txt').read_text().split("Layer report:", 1)[0]
             self.assertIn("LoKr: 1", recap)
             self.assertNotIn("Retained energy below target", recap)
             rebuilt = reconstruct_lokr(
@@ -183,7 +183,7 @@ def test_additive_composition_preserves_scaled_bias_and_alpha_once():
         torch.testing.assert_close(saved['diffusion_model.x.diff_b'], -torch.ones(2))
         torch.testing.assert_close(saved['diffusion_model.x.lora_B.weight'].float() @
                                    saved['diffusion_model.x.lora_A.weight'].float(), -2 * torch.ones(2, 3), atol=.02, rtol=.01)
-        assert 'Merge algorithm: additive' in Path(str(out) + '.txt').read_text()
+        assert 'Merge algorithm: additive' in Path(out).with_suffix('.txt').read_text()
 def test_additive_standard_path_never_materializes_full_input_delta():
     from unittest.mock import patch
     with tempfile.TemporaryDirectory() as tmp:

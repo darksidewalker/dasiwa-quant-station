@@ -93,7 +93,7 @@ class W4A8EngineTests(unittest.TestCase):
             self.assertEqual(events[-1][1], "W4A8 complete")
             self.assertIn("1 quantized", events[-1][0])
             self.assertIn("2 preserved", events[-1][0])
-            output = Path(tmp) / "output_w4a8.safetensors"
+            output = Path(tmp) / "output-w4a8.safetensors"
             self.assertTrue(output.exists())
             with safe_open(output, framework="pt", device="cpu") as handle:
                 keys = set(handle.keys())

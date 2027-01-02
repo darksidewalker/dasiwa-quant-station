@@ -60,7 +60,7 @@ class ExtractionSafetyTests(unittest.TestCase):
                 list(run_lora_extract(dict(base_path=base, merged_path=modified, output_path=out, architecture='WAN 2.2', recipe='generic')))
             got = load_file(out)
             torch.testing.assert_close(got['diffusion_model.head.diff_b'], torch.full((2,), .4))
-            with open(out + '.txt') as f: recipe = f.read()
+            with open(os.path.splitext(out)[0]+'.txt') as f: recipe = f.read()
             self.assertIn('Output mode: full', recipe)
             self.assertIn('Output: ' + out, recipe)
             self.assertIn('Bias direct patches: 1', recipe)
@@ -71,7 +71,7 @@ class ExtractionSafetyTests(unittest.TestCase):
             modified = os.path.join(d, 'modified.safetensors')
             changed = load_file(base); changed['blocks.0.attn.qkv_proj.weight'] += .2
             save_file(changed, modified)
-            with open(out + '.txt', 'w') as f: f.write('existing recipe')
+            with open(os.path.splitext(out)[0]+'.txt', 'w') as f: f.write('existing recipe')
             with self.assertRaises(FileExistsError):
                 list(run_lora_extract(dict(base_path=base, merged_path=modified, output_path=out, architecture='MiniMax H3', recipe='generic')))
             self.assertFalse(os.path.exists(out))

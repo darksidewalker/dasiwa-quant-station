@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import statistics
 from collections import defaultdict
 from contextlib import ExitStack
@@ -8,10 +9,10 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 import torch
 from safetensors import safe_open
-from core.safetensors_stream import TensorSpool, destination
+from core.safetensors_stream import DTYPES, TensorSpool, destination
 
 from core.adapter_factorization import factorize_lora, factorize_lokr, factorize_additive_lora, FactorizationReport
-from core.consensus_merge import merge_consensus_rows, resolve_consensus_preset
+from core.consensus_merge import check_consensus_preset, merge_consensus_rows
 from utils.lora_inspector import discover_diff_patches, discover_lora_pairs, read_safetensors_manifest
 from core.lora_merge_engine import _get_profile
 
@@ -131,7 +132,7 @@ def _delta_rows(handle, item, start, end, device):
     return rows * item['scale'] * _alpha_scale(handle, item.get('alpha_key'), item.get('rank', 1), item['kind'])
 
 
-def _merged_row_batches(contributors, handles, device, algorithm, settings):
+def _merged_row_batches(contributors, handles, device, algorithm):
     from core.consensus_merge import ConsensusStats
     count = contributors[0]['shape'][0]
     for start in range(0, count, ROW_BATCH_SIZE):
@@ -144,13 +145,13 @@ def _merged_row_batches(contributors, handles, device, algorithm, settings):
                 merged = merged + value
             stats = ConsensusStats()
         else:
-            merged, stats = merge_consensus_rows(torch.stack(values), settings, return_stats=True)
+            merged, stats = merge_consensus_rows(torch.stack(values), return_stats=True)
         yield start, end, merged.cpu(), stats
 
 
-def _serialized_report(contributors, handles, algorithm, settings, tensors, report):
+def _serialized_report(contributors, handles, algorithm, tensors, report):
     error = 0.; norm = 0.
-    for start, end, source, _ in _merged_row_batches(contributors, handles, 'cpu', algorithm, settings):
+    for start, end, source, _ in _merged_row_batches(contributors, handles, 'cpu', algorithm):
         if report.kind == 'lora':
             rebuilt = tensors['.lora_B.weight'][start:end].float() @ tensors['.lora_A.weight'].float()
         elif report.kind == 'lokr':
@@ -158,15 +159,59 @@ def _serialized_report(contributors, handles, algorithm, settings, tensors, repo
             indices = torch.arange(start, end)
             rebuilt = (w1[indices // w2.shape[0], :, None] * w2[indices % w2.shape[0], None, :]).reshape(end-start, -1)
         else:
-            rebuilt = tensors['.diff_b'][start:end].reshape(end-start, -1).float()
+            rebuilt = next(iter(tensors.values()))[start:end].reshape(end-start, -1).float()
         error += float((source.double() - rebuilt.double()).square().sum())
         norm += float(source.double().square().sum())
     return FactorizationReport(report.kind, report.rank, report.retained_energy,
                                math.sqrt(error / max(norm, 1e-24)))
 
 
-def _compose_layer(contributors, handles, device, algorithm, settings, actual, anchor, max_rank, energy):
+def _exact_kind(contributors) -> str | None:
+    """Output form that stores the sum of these contributors without loss."""
+    kinds = {item['kind'] for item in contributors}
+    if kinds == {'lora'} or (kinds == {'lokr'} and len(contributors) == 1):
+        return kinds.pop()
+    return 'diff' if kinds == {'diff'} else None
+
+
+def _lossless(value: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Use the source dtype when it holds every value, else FP32."""
+    small = value.to(dtype)
+    return small if torch.equal(small.to(torch.float32), value) else value
+
+
+def _stack_layer(contributors, handles, actual):
+    """Concatenate LoRA factors (rank = sum of ranks) instead of re-factorizing them."""
     from core.consensus_merge import ConsensusStats
+    if actual == 'diff':
+        merged = sum(_full_delta(handles[item['path']], item, 'cpu') for item in contributors)
+        suffix = '.diff_b' if merged.ndim == 1 else '.diff'
+        return {suffix: merged}, FactorizationReport('diff', 0, 1., 0.), ConsensusStats()
+    downs, ups = [], []
+    for item in contributors:
+        handle = handles[item['path']]
+        down, up = handle.get_tensor(item['down_key']), handle.get_tensor(item['up_key'])
+        scale = item['scale'] * _alpha_scale(handle, item.get('alpha_key'), item['rank'], item['kind'])
+        scaled = up.to(torch.float32) * scale
+        if not torch.isfinite(scaled).all() or not torch.isfinite(down).all():
+            raise ValueError('adapter contains non-finite factors')
+        downs.append(down)
+        ups.append((scaled, up.dtype))
+    if actual == 'lokr':
+        tensors = {'.lokr_w1': downs[0], '.lokr_w2': _lossless(*ups[0])}
+        return tensors, FactorizationReport('lokr', 1, 1., 0.), ConsensusStats()
+    dtype = ups[0][1]
+    for _, other in ups[1:]:
+        dtype = torch.promote_types(dtype, other)
+    tensors = {'.lora_A.weight': torch.cat(downs), '.lora_B.weight': _lossless(torch.cat([up for up, _ in ups], dim=1), dtype)}
+    return tensors, FactorizationReport('lora', tensors['.lora_A.weight'].shape[0], 1., 0.), ConsensusStats()
+
+
+def _compose_layer(contributors, handles, device, algorithm, actual, anchor, max_rank, energy):
+    from core.consensus_merge import ConsensusStats
+    if algorithm == 'comfyui':
+        tensors, report, stats = _stack_layer(contributors, handles, actual)
+        return tensors, _serialized_report(contributors, handles, 'additive', tensors, report), stats
     shape = contributors[0]['shape']
     ranks = [int(item.get('rank', 0)) for item in contributors if item['kind'] == 'lora']
     cap = max_rank or (max(ranks) if ranks else min(shape))
@@ -180,13 +225,10 @@ def _compose_layer(contributors, handles, device, algorithm, settings, actual, a
             pairs.append((a, b, scale))
         down, up, report = factorize_additive_lora(pairs, max_rank=cap, energy=energy)
         tensors = {'.lora_A.weight': down.cpu().to(torch.bfloat16), '.lora_B.weight': up.cpu().to(torch.bfloat16)}
-        return tensors, _serialized_report(contributors, handles, algorithm, settings, tensors, report), ConsensusStats()
-    if algorithm == "graviton":
-        from core.graviton_adapter import compose_layer
-        return compose_layer(contributors, handles, device, actual, anchor, cap, energy)
+        return tensors, _serialized_report(contributors, handles, algorithm, tensors, report), ConsensusStats()
     merged = torch.empty(shape, dtype=torch.float32)
     stats = ConsensusStats()
-    for start, end, rows, batch_stats in _merged_row_batches(contributors, handles, device, algorithm, settings):
+    for start, end, rows, batch_stats in _merged_row_batches(contributors, handles, device, algorithm):
         merged[start:end] = rows.reshape(merged[start:end].shape)
         for field in vars(stats):
             setattr(stats, field, getattr(stats, field) + getattr(batch_stats, field))
@@ -199,7 +241,7 @@ def _compose_layer(contributors, handles, device, algorithm, settings, actual, a
     else:
         down, up, report = factorize_lora(merged, max_rank=cap, energy=energy)
         tensors = {'.lora_A.weight': down.to(torch.bfloat16), '.lora_B.weight': up.to(torch.bfloat16)}
-    return tensors, _serialized_report(contributors, handles, algorithm, settings, tensors, report), stats
+    return tensors, _serialized_report(contributors, handles, algorithm, tensors, report), stats
 
 
 def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
@@ -208,9 +250,12 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         raise ValueError("LoRA composition requires at least two adapters")
     architecture = payload.get("architecture") or "LTX-2.3"
     algorithm = str(payload.get('merge_algorithm') or 'consensus').lower()
-    if algorithm not in {'consensus', 'additive', 'graviton'}:
-        raise ValueError('merge_algorithm must be consensus, additive, or graviton')
-    settings = resolve_consensus_preset(payload.get("consensus_preset"), architecture)
+    if algorithm == 'graviton':
+        raise ValueError('GRAVITON was removed from LoRA merging because it gave the same result as additive; use additive or comfyui')
+    if algorithm not in {'comfyui', 'consensus', 'additive'}:
+        raise ValueError('merge_algorithm must be comfyui, consensus, or additive')
+    if algorithm == "consensus":
+        check_consensus_preset(payload)
     output_kind = str(payload.get("output_adapter") or "auto").lower()
     if output_kind not in {"auto", "lora", "lokr"}:
         raise ValueError("output_adapter must be auto, lora, or lokr")
@@ -229,7 +274,23 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     layers: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     manifests = {}
     unsupported_inputs = []
+    configs: Dict[str, Tuple[str, str]] = {}
+    exact = algorithm == "comfyui"
     _, classify_key, strategy_multiplier = _get_profile(architecture)
+    not_loaded: List[str] = []
+
+    def live_name(path: str, name: str, mapped: str) -> str | None:
+        """Keep exactly the layers ComfyUI would load from this file."""
+        if name.startswith("lora_unet_"):
+            if "lora_unet_" in mapped:
+                raise ValueError(f"{os.path.basename(path)}: unknown layer name {name}. Run the file through "
+                                 "'Normalize LoRA' first.")
+            return mapped
+        stem = comfy_stack.live_stem(name, architecture)
+        if stem is None:
+            not_loaded.append(f"{os.path.basename(path)}: {name}")
+        return stem
+
     for index, spec in enumerate(specs):
         path = os.path.realpath(os.path.expanduser(spec["path"]))
         strength = float(spec.get("strength", 1.0))
@@ -239,13 +300,12 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             raise ValueError("adapter strengths must be finite")
         if abs(effective) > MAX_EFFECTIVE_LORA_STRENGTH:
             raise ValueError(f"{os.path.basename(path)} effective strength {effective:g} exceeds safe limit ±3")
+        if exact and effective == 0:
+            continue  # ComfyUI does not load a LoRA at strength 0
         manifest = read_safetensors_manifest(path)
         manifests[path] = manifest
         pairs = discover_lora_pairs(manifest)
         patches = discover_diff_patches(manifest)
-        if algorithm == "graviton":
-            from core.graviton_adapter import validate_pairs
-            validate_pairs(pairs)
         supported_pairs = [pair for pair in pairs if pair.kind != "lokr_decomposed"]
         if not supported_pairs and not patches:
             raise ValueError(
@@ -259,8 +319,14 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     (pair.down_key, pair.up_key, pair.alpha_key) if key}
         consumed.update(patch.diff_key for patch in patches)
         unhandled = sorted(set(manifest) - consumed)
-        if unhandled and algorithm == "graviton":
-            raise ValueError("GRAVITON unsupported/unhandled input tensors: " + ", ".join(unhandled))
+        if exact:
+            from core import comfy_stack
+            for key in [key for key in unhandled if key.endswith(".comfy_attention.config")]:
+                unhandled.remove(key)
+                configs[key] = (path, key)
+            if unhandled:
+                raise ValueError(f"{os.path.basename(path)} has tensors that cannot be joined exactly into one LoRA "
+                                 f"(e.g. {unhandled[0]}). Bake it with LoRA Merge in ComfyUI mode instead.")
         if unhandled:
             report = {"path": path, "count": len(unhandled), "keys": unhandled}
             unsupported_inputs.append(report)
@@ -272,7 +338,18 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     raise ValueError(f"factorized LoKr input is unsupported: {pair.base_name}")
                 continue
             logical = _canonical_candidates(pair.target_candidates, pair.base_name)
-            layer_scale = effective * strategy_multiplier(spec.get("strategy") or ("All" if architecture in ("LTX-2.3", "LTX-2.5") else "Balanced"), classify_key(logical))
+            if exact:
+                if (len(pair.down_shape), len(pair.up_shape)) != (2, 2):
+                    raise ValueError(f"{os.path.basename(path)}: {pair.base_name} is not a linear-layer adapter")
+                logical = live_name(path, pair.base_name, logical)
+                if logical is None:
+                    continue
+                layer_scale = effective * comfy_stack.layer_filter(
+                    architecture, spec.get("strategy") or "", logical + ".weight", classify_key, strategy_multiplier)
+            else:
+                layer_scale = effective * strategy_multiplier(
+                    spec.get("strategy") or ("All" if architecture in ("LTX-2.3", "LTX-2.5") else "Balanced"),
+                    classify_key(logical + ".weight"))
             shape = ((pair.down_shape[0] * pair.up_shape[0], pair.down_shape[1] * pair.up_shape[1])
                      if pair.kind == "lokr" else (pair.up_shape[0], pair.down_shape[1]))
             layers[logical].append({
@@ -286,6 +363,16 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 raise ValueError('table-changing patches cannot be composed')
             logical = _canonical_candidates(patch.target_candidates, patch.diff_key[:-len(".diff")])
             layer_scale = effective
+            if exact:
+                raw = patch.diff_key[:-len(".diff_b" if patch.target_kind == "bias" else ".diff")]
+                logical = live_name(path, raw, logical)
+                if logical is None:
+                    continue
+                if patch.target_kind == "bias" and not logical.endswith(".bias"):
+                    logical += ".bias"
+                layer_scale *= comfy_stack.layer_filter(architecture, spec.get("strategy") or "",
+                                                        logical if patch.target_kind == "bias" else logical + ".weight",
+                                                        classify_key, strategy_multiplier)
             layers[logical].append({"path": path, "source": index, "kind": "diff", "diff_key": patch.diff_key,
                                     "shape": tuple(patch.diff_shape), "scale": layer_scale, "lokr_shapes": None})
 
@@ -302,6 +389,9 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         raise ValueError('incompatible AdaLN adapter gauge metadata (bound/unbound or conflicting hashes)')
     output_gauge = next(iter(gauges), None)
 
+    if not_loaded:
+        yield _log(f"WARNING: {len(not_loaded)} layers have names ComfyUI does not load, so they are left out here too "
+                   f"(e.g. {not_loaded[0]}). Use 'Normalize LoRA' if you want them.\n")
     if not layers:
         yield _log("No mergeable adapter layers found; no output written.\n")
         yield {"type": "done", "status": "no matches"}
@@ -311,14 +401,28 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     plans = []
     for logical, contributors in sorted(layers.items()):
         shapes = {item["shape"] for item in contributors}
+        if exact:
+            contributors = [item for item in contributors if item["scale"] != 0.0]
+            if not contributors:
+                continue
+            actual = _exact_kind(contributors)
+            if len({item["source"] for item in contributors}) != len(contributors):
+                raise ValueError(f"{logical}: one file patches this layer twice; ComfyUI would use only the last patch. "
+                                 "Bake with LoRA Merge in ComfyUI mode instead.")
+            if len(shapes) != 1:
+                invalid.append(logical)
+            elif actual is None:
+                raise ValueError(f"{logical}: these adapter types cannot be joined without loss. "
+                                 "Use Additive, or bake with LoRA Merge in ComfyUI mode.")
+            else:
+                plans.append((logical, contributors, actual, None))
+            continue
         if len(shapes) == 1 and len(next(iter(shapes))) == 1 and logical.endswith('.bias'):
             plans.append((logical, contributors, 'bias', None))
             continue
         if len(shapes) != 1 or len(next(iter(shapes))) != 2:
             invalid.append(logical)
             continue
-        if algorithm == "graviton":
-            contributors = [item for item in contributors if item['scale'] != 0.] or contributors
         anchors = [item["lokr_shapes"] for item in contributors if item["lokr_shapes"]]
         actual = "lokr" if output_kind == "lokr" or (output_kind == "auto" and anchors) else "lora"
         if actual == "lokr" and not anchors:
@@ -328,7 +432,7 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             invalid.append(logical + " (incompatible LoKr anchors)")
             continue
         plans.append((logical, contributors, actual, anchors[0] if anchors else None))
-    if invalid and (mismatch == "error" or algorithm == "graviton"):
+    if invalid and mismatch == "error":
         detail = ", ".join(invalid[:5])
         if any("missing LoKr anchor" in item for item in invalid):
             raise ValueError(f"LoKr anchor required for forced LoKr output: {detail}")
@@ -344,21 +448,17 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
          for _, contributors, _, _ in plans),
         default=0,
     )
-    if algorithm == "graviton":
-        estimated_bytes *= 8
     device = _device(payload, estimated_bytes)
 
-    from core.graviton_adapter import COMPOSE_SEMANTICS
     actual_kinds = sorted({actual for _, _, actual, _ in plans})
     yield _log(
-        f"LoRA composition init\nAlgorithm: {algorithm}\nArchitecture: {architecture}\nPreset: {settings.name}\n"
+        f"LoRA composition init\nAlgorithm: {algorithm}\nArchitecture: {architecture}\n"
         f"Output adapter request: {output_kind}\nWill write: {', '.join(actual_kinds)}\n"
         f"Layers: {len(plans)} skipped={len(invalid)}\nDevice: {device}\n"
-        + (COMPOSE_SEMANTICS + "\n" if algorithm == "graviton" else "")
     )
     if dry_run:
         yield _log(json.dumps({"layers": len(plans), "skipped": invalid, "output_adapter": output_kind,
-                               "merge_algorithm": algorithm, "consensus_preset": settings.name, "unsupported_inputs": unsupported_inputs}, indent=2) + "\n")
+                               "merge_algorithm": algorithm, "unsupported_inputs": unsupported_inputs}, indent=2) + "\n")
         yield _status("Dry run complete")
         yield {"type": "done", "status": "dry-run complete"}
         return
@@ -373,25 +473,25 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         for index, (logical, contributors, actual, anchor) in enumerate(plans, 1):
             used_device, fallback_reason = device, None
             try:
-                tensors, report, stats = _compose_layer(contributors, handles, device, algorithm, settings,
+                tensors, report, stats = _compose_layer(contributors, handles, device, algorithm,
                                                          actual, anchor, max_rank, energy)
             except torch.cuda.OutOfMemoryError:
                 if device == 'cpu':
                     raise
                 torch.cuda.empty_cache()
-                tensors, report, stats = _compose_layer(contributors, handles, 'cpu', algorithm, settings,
+                tensors, report, stats = _compose_layer(contributors, handles, 'cpu', algorithm,
                                                          actual, anchor, max_rank, energy)
                 used_device, fallback_reason = 'cpu', 'cuda_oom'
                 yield _log(f'CUDA OOM: {logical}; CPU retry completed\n')
             for suffix, value in tensors.items():
-                spool.tensor((logical[:-len('.bias')] if actual == 'bias' else logical) + suffix, value)
+                spool.tensor((logical[:-len('.bias')] if suffix == '.diff_b' else logical) + suffix, value)
             ranks = [int(item.get('rank', 0)) for item in contributors if item['kind'] == 'lora']
             cap = max_rank or (max(ranks) if ranks else min(contributors[0]['shape']))
             reports.append({"layer": logical, "kind": actual, "providers": len(contributors),
                             "device": used_device, "fallback_reason": fallback_reason,
                             "rank": report.rank, "effective_rank_cap": cap if actual == 'lora' else 0,
                             "rank_cap_limited": actual == 'lora' and report.rank >= cap and report.retained_energy + 1e-6 < energy,
-                            "storage_dtype": 'F32' if actual == 'bias' else 'BF16',
+                            "storage_dtype": DTYPES[next(reversed(tensors.values())).dtype],
                             "error_basis": 'serialized_vs_original_merged_delta',
                             "retained_energy_basis": 'pre_storage_svd',
                             "retained_energy": report.retained_energy,
@@ -400,24 +500,21 @@ def run_lora_compose(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             if index % progress_every == 0 or index == total_layers:
                 yield {"type": "progress", "text": f"Merge adapters: {index}/{total_layers} layers ({index * 100 // total_layers}%) · writing {actual.upper()}"}
 
+        for key, (path, source) in configs.items():
+            spool.tensor(key, handles[path].get_tensor(source))
         metadata = {"modelspec.architecture": architecture, "dasiwa.adapter_merge": algorithm,
                     "dasiwa.adapter_types": ",".join(sorted({item["kind"] for item in reports}))}
-        if algorithm == "graviton":
-            metadata["dasiwa.graviton_semantics"] = COMPOSE_SEMANTICS
         if output_gauge:
             metadata['adaln_coordinate_table_sha256'] = output_gauge
         recap = _reconstruction_recap(reports, max_rank=max_rank, energy=energy)
         lines = ['DaSiWa LoRA Compose Recipe',
                  f'Output: {os.path.basename(output_path)}', f'Architecture: {architecture}',
-                 f'Consensus preset: {settings.name}', f'Output adapter: {output_kind}',
+                 f'Output adapter: {output_kind}',
                  f'Output rank: {max_rank}', f'Frobenius energy: {energy}',
                  f'Merge algorithm: {algorithm}',
-                 *([COMPOSE_SEMANTICS] if algorithm == 'graviton' else []),
                  'Output rank 0: legacy largest-input-rank auto cap (not unlimited)',
                  'Relative error: serialized BF16 factors versus original merged delta; bounded-row measurement',
                  'Retained energy: pre-storage SVD retained energy (not BF16 accuracy)']
-        if algorithm == "graviton":
-            lines.append("GRAVITON settings: " + json.dumps(dict(payload, output_path=output_path)))
         for index, spec in enumerate(specs, 1):
             lines.extend([f"{index}. {os.path.realpath(os.path.expanduser(spec['path']))}",
                           f"   Strength: {spec.get('strength', 1.0)}"])

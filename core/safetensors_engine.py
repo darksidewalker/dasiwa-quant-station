@@ -2,6 +2,7 @@
 import os, subprocess, sys, datetime
 from core.metadata_manager import inject_metadata, merge_custom_metadata, read_source_metadata
 from core.layer_config_builder import write_layer_config
+from core.output_naming import FORMAT_TAGS, quant_stem, recipe_path as recipe_path_for
 from utils.arch_detector import verify_architecture_match
 from config import ROOT_DIR
 from utils.file_ops import save_log
@@ -14,7 +15,12 @@ def write_quant_recipe(output_path, source_path, model_name, architecture, fmt,
                        is_full_checkpoint, layer_config_path, command,
                        metadata_injected, metadata_message, preserve_loader_metadata=True):
     """Write a human-readable quantization recipe next to a quant output."""
-    recipe_path = output_path.rsplit(".", 1)[0] + ".txt"
+    recipe_path = recipe_path_for(output_path)
+    # A BF16 GGUF next to the BF16 safetensors it came from shares its stem;
+    # never replace that checkpoint's own recipe.
+    if (not output_path.endswith(".safetensors")
+            and os.path.exists(os.path.splitext(output_path)[0] + ".safetensors")):
+        recipe_path = output_path + ".txt"
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     lines = [
         "=" * 64,
@@ -242,12 +248,9 @@ def run_safe_conversion(MODELS_DIR, source_path, formats, model_name, model_type
         log_acc += f"H3 variant: {h3_variant}\n"
 
     for fmt in formats:
-        suffix = fmt.replace(" ", "_").lower()
-        # Output path is finalized AFTER layer config resolution so the
-        # _mixed suffix only appears when a layer config actually attaches.
-        # If the builder fails or no manual config exists, we degrade to
-        # the plain filename - the file accurately reflects what was produced.
-        
+        # Output path is finalized AFTER layer config resolution because a
+        # reference-derived config adds the "exact" tag.
+
         # --- 1. RESOLVE LAYER CONFIG (deferred path decision) ---
         layer_config_path = None
         layer_config_log = []
@@ -291,15 +294,19 @@ def run_safe_conversion(MODELS_DIR, source_path, formats, model_name, model_type
                 "Running convert_to_quant with no layer overrides."
             )
         
-        # Apply suffix based on which config mode is in use, so the user
-        # can distinguish output files: _exact for reference-derived,
-        # _mixed for regex-based, plain for no-config.
+        # Regex layer configs are the normal case and stay out of the name (the
+        # recipe records them); only reference-derived outputs are marked.
+        tag = FORMAT_TAGS.get(fmt, fmt.replace(" ", "-").lower())
         if is_exact_config:
-            suffix = f"{suffix}_exact"
-        elif layer_config_path:
-            suffix = f"{suffix}_mixed"
-        
-        final_path = os.path.join(MODELS_DIR, f"{model_name}_{suffix}.safetensors")
+            tag = f"{tag}-exact"
+
+        final_path = os.path.join(MODELS_DIR, f"{quant_stem(model_name, tag)}.safetensors")
+        if os.path.realpath(final_path) == os.path.realpath(source_path):
+            log_acc += f"❌ Output would overwrite the source: {final_path}. Choose another Display & Output Name.\n"
+            yield log_acc, "Aborted: output aliases source"
+            return
+        if os.path.exists(final_path):
+            log_acc += f"⚠️ Replacing existing file: {os.path.basename(final_path)}\n"
 
         # Ensure target directory exists (handles cases where model_name contains subfolders)
         os.makedirs(os.path.dirname(final_path), exist_ok=True)

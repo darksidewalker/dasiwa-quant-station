@@ -25,6 +25,13 @@
     model: ["source", "architecture", "output-name", "full-checkpoint", "dry-run", "watermark", "preserve-metadata"],
   });
 
+  // Mirrors derived_name() in core/output_naming.py (queue labels only).
+  function derivedStem(path, tag) {
+    const stem = String(path || "").split("/").pop().replace(/\.safetensors$/i, "");
+    const sep = stem.split("_").length > stem.split("-").length ? "_" : "-";
+    return `${stem}${sep}${tag}`;
+  }
+
   function allowedStrategies(formats, capabilities) {
     if (!formats.length) return STRATEGIES.slice();
     return STRATEGIES.filter((strategy) => formats.every((format) =>
@@ -125,6 +132,43 @@
     return new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"}).format(parsed);
   }
 
+  // Strength figures are measured on real Krea 2 and H3 LoRAs, see doc/lora-merge-strategies.md.
+  const CONSENSUS_NOTE = "Averages the LoRAs instead of adding them, so each one gets weaker: about 60% strength with two LoRAs, about 35% with four. Meant for several versions of the same LoRA, not for combining different ones.";
+  const MERGE_METHOD_NOTES = {
+    lora: {
+      comfyui: "Recommended. Same result as loading these LoRAs one after another in ComfyUI: every layer a LoRA contains is applied, at the strength you set.",
+      additive: "Adds the LoRAs at the strength you set, but skips protected layers (timestep, input/output, norms). Differs from ComfyUI when a LoRA trains those layers, as many turbo LoRAs do.",
+      consensus: CONSENSUS_NOTE,
+    },
+    compose: {
+      comfyui: "Recommended. Writes one LoRA that does the same as loading all of them at these strengths; load it at strength 1. Nothing is compressed, so the ranks and file sizes add up.",
+      additive: "Adds the LoRAs, then compresses the sum. Smaller file, slightly different result; the log reports the error. Max rank 0 keeps the largest input rank.",
+      consensus: CONSENSUS_NOTE,
+    },
+  };
+
+  const LAYER_LABELS = {
+    All: "All layers", Balanced: "All layers", Attention: "Attention only", "Feed-forward": "Feed-forward only",
+    Style: "Attention only", Content: "Feed-forward only", Video: "Video only", Audio: "Audio only",
+  };
+
+  function layerLabel(architecture, strategy) {
+    if (strategy === "Motion") return "Attention only";
+    if (strategy === "Visuals") return architecture === "MiniMax H3" ? "Main blocks, no token refiner" : "Feed-forward only";
+    return LAYER_LABELS[strategy] || strategy;
+  }
+
+  // One explanation per method, or what currently breaks ComfyUI parity.
+  function mergeMethodNote(mode, method, {loras = [], protectRefiner = false, unchain = false} = {}) {
+    const text = MERGE_METHOD_NOTES[mode]?.[method] || "";
+    if (method !== "comfyui") return {text, warn: method === "consensus"};
+    const reasons = [];
+    if (loras.some((lora) => !["All", "Balanced"].includes(lora.strategy || "All"))) reasons.push("a LoRA is limited to some layers");
+    if (protectRefiner) reasons.push("Protect Token Refiner is on");
+    if (unchain) reasons.push("Unchain is on");
+    return reasons.length ? {text: `Not the same as plain ComfyUI loading right now: ${reasons.join(", ")}.`, warn: true} : {text, warn: false};
+  }
+
   return {
     EMPTY_PICKER_DIRECTORIES,
     STRATEGIES,
@@ -132,10 +176,13 @@
     allowedStrategies,
     applicableControls,
     decodeStoredSettings,
+    derivedStem,
     directoryForMode,
     formatAllowed,
     formatBytes,
     formatDate,
+    layerLabel,
+    mergeMethodNote,
     migrateSettings,
     normalizeQuantSelection,
     rememberDirectory,

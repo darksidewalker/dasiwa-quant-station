@@ -1,4 +1,5 @@
 """Bounded H3 projection device-policy contracts."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -87,7 +88,7 @@ class DeviceTests(unittest.TestCase):
                 prune_events = list(run_h3_prune(dict(common, reference_path=ref, output_path=out)))
                 convert_events = list(run_h3_adapter_convert(dict(common, pruned_target_path=ref, adapter_path=adapter, output_path=out+'.adapter.safetensors')))
             for path, events in ((out, prune_events), (out+'.adapter.safetensors', convert_events)):
-                with open(path+'.txt') as handle:
+                with open(os.path.splitext(path)[0]+'.txt') as handle:
                     report = json.loads(handle.read().split('\n', 1)[1])
                 devices = report['summary']['devices']
                 self.assertEqual(devices['requested'], 'cuda')
@@ -161,7 +162,7 @@ class DeviceTests(unittest.TestCase):
                 self.assertEqual(len(device_logs), 1)
                 self.assertIn('"used": "none"', device_logs[0])
                 self.assertFalse(os.path.exists(out))
-                self.assertFalse(os.path.exists(out+'.txt'))
+                self.assertFalse(os.path.exists(os.path.splitext(out)[0]+'.txt'))
 
     def test_cpu_request_never_queries_cuda(self):
         import torch
@@ -218,7 +219,7 @@ class DeviceTests(unittest.TestCase):
                     path = out + f'.{engine.__name__}.{device}.safetensors'
                     paths.append(path)
                     list(engine(dict(common, **options, merge_device=device, output_path=path)))
-                    with open(path+'.txt') as handle:
+                    with open(os.path.splitext(path)[0]+'.txt') as handle:
                         summary = json.loads(handle.read().split('\n', 1)[1])['summary']['devices']
                     self.assertEqual(summary['used'], device)
                     self.assertGreater(summary[device], 0)

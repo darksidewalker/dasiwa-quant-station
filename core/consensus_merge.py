@@ -1,19 +1,7 @@
 from dataclasses import dataclass
-from typing import Mapping
 
 import torch
 import torch.nn.functional as F
-
-
-@dataclass(frozen=True)
-class ConsensusSettings:
-    name: str
-    consensus_type: str
-    similarity_threshold: float
-    power_alpha: float
-    diversity_beta: float
-    rescale_norm: bool
-    soft_comfort_bandpass: bool
 
 
 @dataclass
@@ -24,24 +12,11 @@ class ConsensusStats:
     equal_weight_fallbacks: int = 0
 
 
-CONSENSUS_PRESETS: Mapping[str, ConsensusSettings] = {
-    "balanced": ConsensusSettings("balanced", "median", 0.0, 2.0, 4.0, True, True),
-    "conservative": ConsensusSettings("conservative", "median", 0.35, 1.25, 0.0, False, False),
-    "neutral": ConsensusSettings("neutral", "median", 0.0, 2.0, 0.0, True, False),
-}
-
-
-def default_consensus_preset(architecture: str) -> str:
-    return "balanced" if architecture == "MiniMax H3" else "conservative"
-
-
-def resolve_consensus_preset(name: str | None, architecture: str) -> ConsensusSettings:
-    resolved = name or default_consensus_preset(architecture)
-    try:
-        return CONSENSUS_PRESETS[resolved]
-    except KeyError as exc:
-        choices = ", ".join(CONSENSUS_PRESETS)
-        raise ValueError(f"consensus_preset must be one of {choices}; got {resolved!r}") from exc
+def check_consensus_preset(payload) -> None:
+    """Balanced is the only weighting left; never run another one under its old name."""
+    name = payload.get("consensus_preset")
+    if name not in (None, "", "balanced"):
+        raise ValueError(f"consensus_preset {name!r} was removed; consensus always uses the former 'balanced' weighting")
 
 
 def factor_delta_rows(handle, down_key, up_key, start, end, kind, device):
@@ -60,7 +35,6 @@ def factor_delta_rows(handle, down_key, up_key, start, end, kind, device):
 
 def merge_consensus_rows(
     contributors: torch.Tensor,
-    settings: ConsensusSettings,
     *,
     return_stats: bool = False,
     row_batch_size: int = 0,
@@ -74,7 +48,7 @@ def merge_consensus_rows(
         stats = ConsensusStats()
         for start in range(0, contributors.shape[1], row_batch_size):
             end = start + row_batch_size
-            batch, batch_stats = merge_consensus_rows(contributors[:, start:end], settings, return_stats=True)
+            batch, batch_stats = merge_consensus_rows(contributors[:, start:end], return_stats=True)
             result[start:end] = batch
             for field in vars(stats):
                 setattr(stats, field, getattr(stats, field) + getattr(batch_stats, field))
@@ -86,18 +60,15 @@ def merge_consensus_rows(
         result = work[0].clone()
         return (result, stats) if return_stats else result
 
-    consensus = torch.quantile(work, 0.5, dim=0) if settings.consensus_type == "median" else torch.mean(work, dim=0)
+    consensus = torch.quantile(work, 0.5, dim=0)
     similarities = (
         F.normalize(work, p=2, dim=2, eps=1e-8)
         * F.normalize(consensus, p=2, dim=1, eps=1e-8).unsqueeze(0)
     ).sum(dim=2)
-    accepted = similarities >= settings.similarity_threshold
-    stats.rejected_contributors = int((~accepted).sum().item())
+    stats.rejected_contributors = int((similarities < 0).sum().item())
     safe = similarities.clamp(min=0.0, max=1.0)
-    weights = torch.where(accepted, safe.pow(settings.power_alpha), torch.zeros_like(safe))
-    if settings.diversity_beta > 0.0:
-        distance_base = 1.5 if settings.soft_comfort_bandpass else 1.001
-        weights *= (distance_base - safe).clamp(min=0.0).pow(settings.diversity_beta)
+    # Favor agreement with the median, but damp near-duplicates so no LoRA dominates.
+    weights = safe.square() * (1.5 - safe).pow(4)
     sums = weights.sum(dim=0, keepdim=True)
     fallback = sums <= 0
     stats.equal_weight_fallbacks = int(fallback.sum().item())
@@ -108,13 +79,13 @@ def merge_consensus_rows(
         normalized,
     )
     merged = (work * normalized.unsqueeze(2)).sum(dim=0)
-    if settings.rescale_norm:
-        target_norm = torch.linalg.vector_norm(work, dim=2).mean(dim=0)
-        merged_norm = torch.linalg.vector_norm(merged, dim=1)
-        scale = torch.where(
-            merged_norm > 0,
-            target_norm / merged_norm.clamp_min(1e-8),
-            torch.ones_like(merged_norm),
-        )
-        merged *= scale.unsqueeze(1)
+    # Averaging shrinks rows; restore the contributors' mean row norm.
+    target_norm = torch.linalg.vector_norm(work, dim=2).mean(dim=0)
+    merged_norm = torch.linalg.vector_norm(merged, dim=1)
+    scale = torch.where(
+        merged_norm > 0,
+        target_norm / merged_norm.clamp_min(1e-8),
+        torch.ones_like(merged_norm),
+    )
+    merged *= scale.unsqueeze(1)
     return (merged, stats) if return_stats else merged

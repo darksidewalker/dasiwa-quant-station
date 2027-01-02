@@ -30,7 +30,7 @@ class TestGenericCheckpointLoraExtract(unittest.TestCase):
                 self.assertEqual([key for key in handle.keys() if key.endswith("lora_A.weight")],
                                  ["diffusion_model.blocks.1.attn.lora_A.weight"])
                 self.assertEqual(handle.metadata()["selected_blocks"], '["blocks.1"]')
-            self.assertIn("Selected blocks: blocks.1", (Path(str(output) + ".txt")).read_text())
+            self.assertIn("Selected blocks: blocks.1", (Path(output).with_suffix('.txt')).read_text())
             with self.assertRaisesRegex(ValueError, "selected_blocks"):
                 list(run_lora_extract({**payload, "output_path": str(root / "invalid.safetensors"),
                                        "selected_blocks": ["blocks.9"], "dry_run": True}))

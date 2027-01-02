@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 import torch
 from safetensors import safe_open
+from core.output_naming import recipe_path
 
 DTYPES = {torch.float32:'F32',torch.float64:'F64',torch.float16:'F16',torch.bfloat16:'BF16',torch.uint8:'U8',torch.int8:'I8',torch.int16:'I16',torch.int32:'I32',torch.int64:'I64',torch.bool:'BOOL'}
 SIZES = {'F64':8,'F32':4,'F16':2,'BF16':2,'I64':8,'I32':4,'I16':2,'U8':1,'I8':1,'BOOL':1,'F8_E4M3':1,'F8_E5M2':1,'U16':2,'U32':4,'U64':8}
@@ -41,12 +42,6 @@ def read_header(path):
     return header,8+length
 
 
-def name_suffix(stem, suffix):
-    """Default output name: the primary input's own name plus a short suffix
-    naming what was done (…_pruned, …_h3, …_extract)."""
-    return f"{os.path.splitext(os.path.basename(str(stem)))[0]}_{suffix}.safetensors"
-
-
 def destination(payload, default_name, inputs=()):
     output = payload.get('output_path') or os.path.join(payload.get('output_dir') or os.path.dirname(inputs[0]),payload.get('output_name') or default_name)
     output=os.path.realpath(os.path.expanduser(output))
@@ -54,7 +49,7 @@ def destination(payload, default_name, inputs=()):
     for path in inputs:
         if output==os.path.realpath(path) or (os.path.exists(output) and os.path.samefile(output,path)):
             raise ValueError('Output must not alias an input')
-    if os.path.lexists(output) or os.path.lexists(output+'.txt'):
+    if os.path.lexists(output) or os.path.lexists(recipe_path(output)):
         raise FileExistsError(f'Refusing to overwrite existing output/recipe: {output}')
     return output
 
@@ -126,13 +121,13 @@ class TensorSpool:
         # Hard-link publication is atomic and exclusive (rename would overwrite races).
         published_side=False; published_artifact=False
         try:
-            os.link(side,self.output+'.txt'); published_side=True
+            os.link(side,recipe_path(self.output)); published_side=True
             os.link(staged,self.output); published_artifact=True
             fd=os.open(os.path.dirname(self.output),os.O_RDONLY|os.O_DIRECTORY)
             try: os.fsync(fd)
             finally: os.close(fd)
         except BaseException:
             if published_artifact: os.unlink(self.output)
-            if published_side: os.unlink(self.output+'.txt')
+            if published_side: os.unlink(recipe_path(self.output))
             raise
-        return self.output+'.txt'
+        return recipe_path(self.output)

@@ -21,7 +21,8 @@ from typing import Any, Dict, Iterable, List, Tuple
 import torch
 from safetensors import safe_open
 from contextlib import nullcontext
-from core.safetensors_stream import TensorSpool, destination, name_suffix
+from core.output_naming import derived_name, recipe_path as recipe_path_for
+from core.safetensors_stream import TensorSpool, destination
 
 from core.h3_curve import recover_gauge, finite
 from utils.arch_detector import verify_architecture_match
@@ -132,7 +133,7 @@ def _svd_factors(delta: torch.Tensor, energy: float, min_rank: int, max_rank: in
 
 
 def _write_recipe(output_path: str, payload: Dict[str, Any], table_hash: str, summary: Dict[str, Any], *, write=True) -> str:
-    recipe_path = output_path + ".txt"
+    recipe_path = recipe_path_for(output_path)
     recipe = payload.get("recipe") or ("h3_pruned" if payload.get("output_mode", "pruned") == "pruned" else "h3_full")
     lines = [
         "DaSiWa Quant Station LoRA Extract Recipe",
@@ -183,7 +184,7 @@ def run_lora_extract(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     payload["recipe"] = recipe
     payload["output_mode"] = output_mode
     # Default output keeps the modified checkpoint's name plus a short verb.
-    default_name = name_suffix(merged_path, "extract")
+    default_name = derived_name(merged_path, "extract")
     output_path = destination(payload, default_name, (base_path, merged_path))
     energy = float(payload.get("frobenius_energy", 0.99))
     min_rank = int(payload.get("min_rank", 1))

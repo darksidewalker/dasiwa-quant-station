@@ -23,7 +23,7 @@ class ConsensusCheckpointMergeTests(unittest.TestCase):
             events = list(run_lora_merge({
                 "base_path": str(base), "output_path": str(out), "architecture": "LTX-2.3",
                 "strategy": "All", "loras": [{"path": str(a), "strength": 1.0}, {"path": str(b), "strength": 1.0}],
-                "global_strength": 1.0, "merge_algorithm": "consensus", "consensus_preset": "neutral",
+                "global_strength": 1.0, "merge_algorithm": "consensus",
                 "merge_device": "cpu", "dry_run": False, "strict_matching": True,
             }))
             merged = load_file(str(out))[key]

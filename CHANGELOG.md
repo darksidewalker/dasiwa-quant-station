@@ -1,5 +1,33 @@
 # Changelog
 
+## 2027.01.xx-comfyui-merge (unreleased, uncommitted)
+
+- **New merge method "Same as ComfyUI"** (`merge_algorithm: comfyui`), now the UI default in LoRA Merge and Merge LoRAs. Baking gives the result of loading the same LoRAs live: no protected layers, ComfyUI's key names, DoRA, LoHa, factorized LoKr, norm and `set_weight` patches, and attention settings. Merge LoRAs joins factors without loss (ranks add up). API defaults are unchanged.
+- **Clearer merge options:** each method has a plain explanation, options a method does not use are hidden, and a note appears when a setting breaks ComfyUI parity. New LoRAs start at strength 1.0 (was 0.65), as in ComfyUI. Saved settings on the old defaults (Additive / Consensus) move to the new one once.
+- **Removed GRAVITON from LoRA Merge and Merge LoRAs**; it gave the same result as Additive on real LoRAs, only slower. Model Merge keeps it. Old recipes and saved settings switch to Additive; API requests get an error.
+- **Removed the Consensus presets** Conservative and Neutral. Consensus always uses the former Balanced weighting; API requests naming another preset get an error, and loading an old recipe that used one shows a note. API consensus requests without a preset now use Balanced for every architecture (was Conservative outside H3).
+- Removed the Krea 2 "Detail" and H3 "Audio" layer presets: both silently did the same as Balanced.
+- **Fixes:** CPU additive merging rounded to the checkpoint dtype after every LoRA and now rounds once. Merge LoRAs layer filters (Motion, Style, ...) dropped every layer on H3, MOSS Image and Krea 2. WAN attention filters skipped the output projection (`self_attn.o`, `cross_attn.o`). Additive and Consensus now warn when they ignore DoRA/LoHa/norm tensors.
+- Tests: `tests/test_comfy_stack.py` (compares with ComfyUI's own code when `DASIWA_COMFYUI_PATH` is set), `tests/web_merge_methods.test.js`.
+
+## 2027.01.xx-output-naming (unreleased, uncommitted)
+
+- **Clean, consistent output names.** Quant outputs are `<name>-<format>`: `fp8`, `nvfp4`, `nvfp4-hq`, `mxfp8`, `hybrid-mxfp8`, `int8` (tensor-wise), `int8-convrot`, `int4-convrot`, `w4a8`, `w6a8`, GGUF `Q8_0` etc. `row-wise`, `runtime` and `mixed` are gone; `exact` stays for reference-derived configs. Example: `X-SFT-BF16` → `X-SFT-int8-convrot` (was `X-SFT-BF16_int8_row-wise_convrot_runtime_mixed`).
+- A trailing source precision (`BF16`, `FP16`, `FP32`) is replaced by the format tag. Tags use the separator the name already uses (`-` or `_`), also for `norm`, `fused`, `fused-text`, `extract`, `pruned`, `gauge` and `h3`.
+- **Recipes always share the output's name**: `X.safetensors` + `X.txt` for every mode (LoRA bake/compose/extract, H3 tools and W6A8 wrote `X.safetensors.txt`). A BF16 GGUF beside the safetensors of the same name writes `X.gguf.txt` instead of replacing that file's recipe.
+- API defaults without a name: LoRA bake `<base>-merged` (was `ltx23_lora_merged`), extract `<modified>-extract` (was `minimax_h3_extracted_lora` / `checkpoint_delta_lora`).
+- Quantizing refuses to write over its own source and logs when it replaces an existing output. Queue labels show the entered output name for every mode.
+- Names live in `core/output_naming.py`, mirrored in `internal/app/output_naming.go`; both are tested against `tests/fixtures/output_naming.json`.
+
+## 2027.01.xx-moss-turbo-complete (unreleased, uncommitted)
+
+- **LoRA Merge, MOSS Image: optional "Complete MOSS Turbo"** (`moss_turbo_complete`), off by default. Bakes the timestep-conditioning layers (`time_embedding`, `shared_block_modulation`, `video_head_modulation`) that turbo LoRAs carry and the preserve rules skip. Works with additive and consensus, applies to every adapter in the list that carries them, and is stored in the recipe.
+
+## 2027.01.xx-moss-text-part (unreleased, uncommitted)
+
+- **Normalize LoRA, MOSS Image: optional "Keep text part (text_embedder)"**, off by default. Off keeps the previous output (picture layers only) and now logs how many text pairs were left out. On also converts `text_embedder.proj` and `text_embedder.blocks.N.{qkv|q/k/v,proj,ffn_up,ffn_gate,ffn_down}` (split q/k/v stacked exactly) and names the file `..._fused_text`. API: `keep_text_part` on `POST /api/moss/convert-lora`.
+- **Fix: Normalize LoRA works from the Start button again.** The page sends `input_paths`, but `/api/lora/normalize` and `/api/moss/convert-lora` only accepted `input_path` and answered 400; only + Queue worked. Both accept either now. Without an output folder every file is written next to its own input.
+
 ## 2026.12.xx-moss-quant (unreleased, uncommitted)
 
 - **MOSS Image quantization now runs** (previously aborted with `Unknown architecture 'MOSS Image'`, and the layer-config builder failed on the missing `RESCUE_PATTERNS` entry). `ARCH_REGISTRY` gains MOSS as a layer-config-only arch (no upstream flag; convert_to_quant 1.3.4 has no MOSS preset), `RESCUE_PATTERNS["MOSS Image"] = []`, and a `MOSS Image` modelspec template (was falling back to WAN 2.2 metadata).

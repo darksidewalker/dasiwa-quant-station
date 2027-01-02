@@ -38,7 +38,6 @@ test('H3 visibility exposes required pickers and compute without duplicates',()=
  const c=context();c.$('h3-fold-mode').value='reference'; c.$('h3-side-panel').classList.toggle=(key,hidden)=>{c.hidden=hidden};
  c.$('lora-merge-device').closest=()=>({parentElement:c.$('shared-compute'),dataset:{}});
  c.$('shared-compute').appendChild=()=>{};c.$('lora-bake-controls').insertBefore=()=>{};
- c.$('compose-preset').closest=()=>({style:{}});
  vm.runInNewContext(`${fn('updateH3Visibility')}\nupdateH3Visibility()`,c);
  assert.equal(c.hidden,false);assert.equal(c.$('h3-pick-reference').style.display,'');assert.equal(c.$('h3-pick-target').style.display,'none');
  c.state.workflowMode='h3-adapter-convert';vm.runInNewContext(`${fn('updateH3Visibility')}\nupdateH3Visibility()`,c);
@@ -129,6 +128,18 @@ test('bake recipe restores complete Turbo intent',async()=>{
  assert.equal(c.$('h3-turbo-complete').checked,true);
 });
 
+test('complete MOSS Turbo is sent for MOSS only, persisted and restored from recipe',async()=>{
+ for (const [arch,expected] of [['MOSS Image',true],['MiniMax H3',false]]) {
+  const c=context();c.state.architecture=arch;c.$('lora-global-strength').value='1';c.$('model-name').value='out';c.$('lora-merge-algorithm').value='additive';c.$('moss-turbo-complete').checked=true;
+  let payload;c.api=async(u,o)=>{payload=JSON.parse(o.body);return {job_id:'test'}};
+  await vm.runInNewContext(`${fn('startLoraMerge')}\nstartLoraMerge()`,c);
+  assert.equal(payload.moss_turbo_complete,expected);
+  assert.equal(vm.runInNewContext(`${fn('currentSettings')}\ncurrentSettings()`,c).lora.mossTurboComplete,true);
+ }
+ const c=context();c.renderLoras=()=>{};c.shortPath=p=>p;
+ await vm.runInNewContext(`${fn('parseRecipeAndApply')}\nparseRecipeAndApply(recipe,'out.txt')`,{...c,recipe:'DaSiWa LoRA Merge Recipe\nArchitecture: MOSS Image\nMOSS Turbo complete: yes\nLoRAs\n'});
+ assert.equal(c.$('moss-turbo-complete').checked,true);
+});
 test('H3 controls have distinct workflow modes and tooltips',()=>{
  const html=fs.readFileSync(require('node:path').join(__dirname,'../web/index.html'),'utf8');
  for(const id of ['h3-fold-mode','h3-pick-reference','h3-pick-target','h3-pick-adapter','h3-turbo-complete','h3-quant-policy','quant-verbose','compose-merge-algorithm']) {

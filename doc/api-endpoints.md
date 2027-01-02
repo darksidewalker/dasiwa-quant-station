@@ -17,8 +17,8 @@ streams.
 | POST | `/api/metadata/read` | Read metadata from safetensors/GGUF |
 | POST | `/api/metadata/inject` | Inject metadata into safetensors |
 | POST | `/api/quantize` | Start quantization job |
-| POST | `/api/lora/merge` | Start checkpoint baking; `merge_algorithm`: `additive` (default), `consensus`, or `graviton`; `h3_turbo_complete` remains additive H3 only |
-| POST | `/api/lora/compose` | Compose adapters; `merge_algorithm`: `consensus` (default), `additive`, or `graviton` (base-free spectral sum, not checkpoint polar geometry) |
+| POST | `/api/lora/merge` | Start checkpoint baking; `merge_algorithm`: `additive` (default), `comfyui` (same as loading the LoRAs live, UI default), or `consensus`; `h3_turbo_complete` remains additive H3 only; `moss_turbo_complete` (MOSS Image, any algorithm) also bakes `time_embedding`, `shared_block_modulation` and `video_head_modulation` |
+| POST | `/api/lora/compose` | Compose adapters; `merge_algorithm`: `consensus` (default), `comfyui` (lossless stack, UI default), or `additive` |
 | POST | `/api/lora/extract` | Extract weight factors and bias patches from compatible checkpoints |
 | POST | `/api/h3/prune` | Fold a full floating H3 checkpoint using reference coordinates or independent SVD |
 | POST | `/api/h3/adapter-convert` | Convert a full-trained H3 adapter into the exact target pruned coordinates |
@@ -35,7 +35,7 @@ streams.
 
 ## H3 request contract
 
-Prune and adapter conversion accept `base_path`, `architecture: "MiniMax H3"`, `output_path` or `output_dir`/`output_name`, `merge_device: "auto"|"cpu"|"cuda"`, `cuda_device`, `vram_headroom_mb`, and `dry_run`. Destinations must not overwrite an input, existing output or its exact `output.safetensors.txt` sidecar. Successful jobs return a `job_id`; consume the existing SSE endpoint for preparation, progress and final status. Stop cancels the job and cleans its owned staging files, not unrelated directories.
+Prune and adapter conversion accept `base_path`, `architecture: "MiniMax H3"`, `output_path` or `output_dir`/`output_name`, `merge_device: "auto"|"cpu"|"cuda"`, `cuda_device`, `vram_headroom_mb`, and `dry_run`. Destinations must not overwrite an input, existing output or its exact `output.txt` recipe sidecar. Successful jobs return a `job_id`; consume the existing SSE endpoint for preparation, progress and final status. Stop cancels the job and cleans its owned staging files, not unrelated directories.
 
 Pruning defaults to `fold_mode: "reference"` and requires `reference_path`. `fold_mode: "independent"` derives new SVD coordinates and does not promise compatibility with existing pruned adapters. Conversion requires `adapter_path` and `pruned_target_path`, plus the matching original full `base_path`.
 

@@ -30,7 +30,7 @@ web/index.html               → Vanilla JS frontend, two modes: Quantize / LoRA
 In-App **Update & Restart** (`POST /api/update`): runs `start-linux.sh --setup-only` → builds to `quantstation.next` → replaces binary → execs new instance → exits old one.
 
 ## Quantization Rules
-1. **Safetensors**: Call through `convert_to_quant`. ARCH_REGISTRY determines preset flag (`--wan`, `--ltxv2`, etc.). Layer configs: exact configs (filters/_exact_*) override runtime regex builds. Output suffix `_mixed` for runtime config, `_exact` for reference-derived. Command guard prevents incorrect flag combinations before subprocess launch.
+1. **Safetensors**: Call through `convert_to_quant`. ARCH_REGISTRY determines preset flag (`--wan`, `--ltxv2`, etc.). Layer configs: exact configs (filters/_exact_*) override runtime regex builds. Output names come only from `core/output_naming.py` (mirrored in `internal/app/output_naming.go`, shared cases in `tests/fixtures/output_naming.json`): short format tag in the name's own separator style, source precision tag replaced, `exact` added for reference-derived configs; recipe = same stem + `.txt`. Command guard prevents incorrect flag combinations before subprocess launch.
 2. **GGUF**: `bin/ggufy convert --datatype <fmt>`. Sensitivity maps: preserve-patterns completely removed from candidate list (not high score), rescue→score 25, standard 2D linear→50. GGUF_Q1_0 is disabled (ggufy binary unsupported).
 3. **Metadata**: After each quantization: inject_metadata + recipe `.txt` alongside output (AutoV1/V2/V3/SHA256/CRC32 hashes). `core/metadata_configs.py` contains templates per architecture.
 
@@ -40,8 +40,9 @@ In-App **Update & Restart** (`POST /api/update`): runs `start-linux.sh --setup-o
 - **BAKED_VAE_PATTERNS** (arch-independent): VAE, audio_vae, vocoder, text_encoder*, clip/gemma/llm*, language_model, audio_encoder, embedding_projection — always `{skip:true}`, anchored with `^`.
 
 ## LoRA Merge Rules
+- `merge_algorithm: comfyui` (UI default) must equal ComfyUI's live LoRA stack: `core/comfy_stack.py` mirrors `comfy/lora.py` + `comfy/weight_adapter`, ignores preserve patterns, and raises on adapter types it cannot reproduce. After changing it, run `DASIWA_COMFYUI_PATH=<ComfyUI> PYTHONPATH=. <ComfyUI python> tests/test_comfy_stack.py`. Omitted API values stay `additive` (bake) / `consensus` (compose).
 - Arch profiles in `utils/<arch>_layer_profiles.py`: classify_key(), is_*_preserved_key(), strategy_multiplier(). Dispatch via `_get_profile()` in lora_merge_engine.py. Default=LTX23.
-- Strategies: LTX23 (Balanced/Motion/Visuals/Audio), WAN 2.2 (Balanced/Motion, **no Audio**), Krea 2 (Balanced/Style/Content/Detail). Norm layers on WAN 2.2 always multiplier 0.0.
+- Strategies: LTX23 (Balanced/Motion/Visuals/Audio), WAN 2.2 (Balanced/Motion, **no Audio**), Krea 2 (Balanced/Style/Content). Norm layers on WAN 2.2 always multiplier 0.0.
 - `scale = global_strength × per_lora_strength × strategy_multiplier(category)`
 - Strength limit: effective strength (`global × per_lora`) max ±3.0 — prevents black images on Krea 2 gate tensors.
 - **LoKr support** (`utils/lora_inspector.py`): direct LoKr adapters (`.lokr_w1`/`.lokr_w2`) merge via Kronecker delta `kron(w1, w2)` (ComfyUI parity, `comfy/weight_adapter/lokr.py`), NOT matrix product. Direct LoKr ignores stored `.alpha` (scale = 1.0; some adapters store `inf` as sentinel). Factorized LoKr (`_a/_b` suffixes) is unsupported → visible `lokr_decomposed` skip class in reports, never silent.

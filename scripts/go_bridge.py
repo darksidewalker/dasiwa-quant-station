@@ -360,7 +360,8 @@ def cmd_moss_lora_convert(args):
     from core.moss_lora_convert_engine import run_moss_lora_convert
     from core.batch_runner import run_batch
     payload = _load_payload(args)
-    for event in run_batch(run_moss_lora_convert, payload, suffix="fused"):
+    for event in run_batch(run_moss_lora_convert, payload,
+                           suffix="fused-text" if payload.get("keep_text_part") else "fused"):
         _emit(event)
 
 

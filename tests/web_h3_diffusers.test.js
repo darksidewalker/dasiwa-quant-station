@@ -88,7 +88,7 @@ test('Diffusers mode shows its pickers and options, without source or compute', 
   c.$('h3-side-panel').classList.toggle = (_, value) => { hidden = value; };
   c.$('lora-merge-device').closest = () => ({});
   c.$('shared-compute').appendChild = () => { moved = true; }; c.$('lora-bake-controls').insertBefore = () => {};
-  c.$('compose-preset').closest = () => ({style: {}}); c.$('h3-turbo-complete').closest = () => null;
+  c.$('h3-turbo-complete').closest = () => null;
   c.$('h3-representation').value = 'exact';
   vm.runInNewContext(`${fn('updateH3Visibility')}\nupdateH3Visibility()`, c);
   assert.equal(hidden, false); assert.equal(moved, false);

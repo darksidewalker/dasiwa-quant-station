@@ -1,0 +1,25 @@
+{
+  "quant": [
+    ["DaSiWa-MOSS-Turbo-v2-NocturneSpell-SFT-BF16", "int8-convrot", "DaSiWa-MOSS-Turbo-v2-NocturneSpell-SFT-int8-convrot"],
+    ["DaSiWa-MOSS-v2-NocturneSpell", "int8-convrot", "DaSiWa-MOSS-v2-NocturneSpell-int8-convrot"],
+    ["dasiwa_moss_twilightkiss_sft_bf16", "int8-convrot", "dasiwa_moss_twilightkiss_sft_int8_convrot"],
+    ["dasiwa_moss_twilightkiss_sft_bf16", "fp8", "dasiwa_moss_twilightkiss_sft_fp8"],
+    ["My Model", "nvfp4-hq", "My Model-nvfp4-hq"],
+    ["Model-FP16", "w6a8", "Model-w6a8"],
+    ["Model.fp32", "fp8", "Model-fp8"],
+    ["Model-FP8", "fp8", "Model-FP8"],
+    ["sub_dir_x/My-Model-BF16", "fp8", "sub_dir_x/My-Model-fp8"],
+    ["bf16", "fp8", "bf16-fp8"]
+  ],
+  "derived": [
+    ["/in/My Lora.safetensors", "norm", "My Lora-norm.safetensors"],
+    ["/in/my_lora_v1.safetensors", "fused-text", "my_lora_v1_fused_text.safetensors"],
+    ["/in/H3-Base-BF16.safetensors", "pruned", "H3-Base-BF16-pruned.safetensors"]
+  ],
+  "recipe": [
+    ["/out/My-Model-fp8.safetensors", "/out/My-Model-fp8.txt"],
+    ["/out/v1.5.safetensors", "/out/v1.5.txt"],
+    ["/out/My-Model-Q8_0.gguf", "/out/My-Model-Q8_0.txt"],
+    ["/out/.safetensors", "/out/.safetensors.txt"]
+  ]
+}

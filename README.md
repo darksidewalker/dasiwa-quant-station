@@ -38,7 +38,7 @@ Detailed reference material lives in the [doc/](doc/) folder — linked from eac
 | Safetensors quantization | FP8, NVFP4, **NVFP4 HQ** (H3 per-block mixed profile), MXFP8, Hybrid MXFP8, INT8 Tensor-wise, INT8 Row-wise ConvRot Runtime, **INT4 ConvRot**, **W4A8 (asym_w4a8_int8)** and **W6A8 (w6a8_int8)** via `silveroxides/convert_to_quant` and `comfy-kitchen` |
 | GGUF conversion | F32/BF16/F16/Q8_0/Q6_K/Q5_K/Q4_K/Q3_K/Q2_K via `ggufy` with sensitivity maps for video tensor preservation |
 | H3 LoRA conversion | **Diffusers → H3**: converts Diffusers-format MiniMax H3 LoRAs (`transformer_blocks.N.attn.to_q`…) to ComfyUI-native H3 keys, exactly or SVD re-ranked |
-| LoRA merge | Architecture-aware additive, consensus, or opt-in GRAVITON checkpoint baking plus base-free LoRA-to-LoRA composition with standard LoRA or direct LoKr output; MiniMax H3, LTX-2.3, WAN 2.2, Krea 2 and MOSS Image profiles, split q/k/v fan-in onto fused-QKV bases, per-adapter strength, dry-run, strict matching, and a partial-match safety gate |
+| LoRA merge | Checkpoint baking that matches ComfyUI's live LoRA loading, or architecture-aware additive and consensus baking, plus base-free LoRA-to-LoRA composition with standard LoRA or direct LoKr output; MiniMax H3, LTX-2.3, WAN 2.2, Krea 2 and MOSS Image profiles, split q/k/v fan-in onto fused-QKV bases, per-adapter strength, dry-run, strict matching, and a partial-match safety gate |
 | Layer safety | Verified preserve/rescue tables for WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3, and MOSS Image. Baked VAE/text/audio companion preservation for full checkpoints |
 | Metadata tools | Preview, read, inject modelspec metadata. In-place header rewrite (avoids GB-scale full rewrites). EC-based `modelspec.watermark` provenance (only-you-can-decode). Stale source hashes (`civitai.hash.*`, `modelspec.hash_sha256`) are dropped from generated outputs — they describe the source checkpoint, not the quant/merge result. **Loader metadata preservation** — per-run checkbox (on by default) that keeps loader-critical `__metadata__` (config, architecture, implementation, runtime quant layout) from the source checkpoint through quantization, LoRA merge, and model merge; the generated layout always wins over stale source layout, and unsupported quantized merge sources fail closed |
 | Diagnostics | 5D tensor scanner, pattern audit, LoRA shape-mismatch detection with ratio analysis |
@@ -131,7 +131,7 @@ Diffusion architectures only. The text-encoder presets (T5-XXL, Qwen 3.5, Mistra
 | Mode | Input → output | Architectures |
 |------|----------------|---------------|
 | Quantize | checkpoint → quantized checkpoint (formats above) | per Support Matrix |
-| LoRA Merge | checkpoint + adapters → baked checkpoint | GRAVITON: all listed architecture presets; dedicated preservation/strategy profiles: WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3 |
+| LoRA Merge | checkpoint + adapters → baked checkpoint | dedicated preservation/strategy profiles: WAN 2.2, LTX-2.3, LTX-2.5, Krea 2, MiniMax H3 |
 | Merge LoRAs | adapters → one reusable LoRA/LoKr | any |
 | LoRA Extract | two checkpoints → LoRA | any; H3 adds full/pruned recipes |
 | H3 Prune | full H3 checkpoint → pruned H3 checkpoint | MiniMax H3 only |
@@ -203,21 +203,9 @@ Any mode's current settings can be captured with **+ Queue** next to the Start b
 
 The queue keeps running on the server while the page is closed; reopening the app restores the count and re-attaches the live console of the running item.
 
-**Normalize LoRA** additionally accepts multiple adapters in one run: pick several files with checkboxes/Select All, and one batch normalizes them all. Outputs keep the adapter's own name plus a short suffix naming what was done (`…_norm.safetensors`, `…_fused.safetensors` for MOSS) next to each input, and the panel shows a per-item ✓/✗ report (click a row to replay that item's log).
+**Normalize LoRA** additionally accepts multiple adapters in one run: pick several files with checkboxes/Select All, and one batch normalizes them all. Outputs keep the adapter's own name plus a short suffix naming what was done (`…-norm.safetensors`, `…-fused.safetensors` for MOSS; `_` instead of `-` when the input name uses underscores) next to each input, and the panel shows a per-item ✓/✗ report (click a row to replay that item's log).
 
 ## LoRA Merge Workflow
-
-### GRAVITON adapter release 2026.11.13-graviton.1
-
-Select **GRAVITON** in either existing algorithm selector; additive/consensus defaults are unchanged. See [CHANGELOG.md](CHANGELOG.md). Runtime versioning remains the SHA-256 prefix of the rebuilt executable (rebuild before running the new API).
-
-- **Checkpoint baking, all listed architectures:** reconstruct each adapter's logical delta (`B @ A × alpha/rank`, direct `kron(w1,w2)`, or `.diff`/`.diff_b`), apply signed global/per-adapter/strategy scales, and sum in stable order. Set `B = base + sum(delta)` and invoke the existing GRAVITON kernel at `t=1`, automatic Gavish–Donoho spectral rank. This does **not** separately transform LoRA factors or reinterpret negative strengths as interpolation fractions. Trunk matrices use spectral/polar geometry and original-target row norms; conditioning-like matrices (AdaLN, modulation, norm, time/embed, caption/condition, rope, gate, refiner, text fusion) use spectral-linear treatment, never SLERP. Non-2D patches are ordinary additive updates; no flattening into invented matrix geometry.
-- **Reusable adapter composition, no base:** choose **GRAVITON (base-free spectral)** in **Merge LoRAs**. Sum signed effective deltas first, then run the kernel's spectral-linear branch against zero (`polar=False`, `t=1`, GD-auto). A zero tensor is **not** used as a fictitious checkpoint for polar geometry. This is a base-free adaptation, not full-checkpoint geodesic merging. Bias patches remain additive. Existing LoRA/LoKr/Auto output serialization, energy and rank controls apply; choose **LoRA** for standard reusable A/B output. `output_rank=0` still means largest-input-rank auto cap, not unlimited. Reported relative error includes spectral filtering plus BF16 storage/rank compression; retained energy describes factorization of the filtered delta.
-- **Safety:** native FP16/BF16/FP32/FP64 safetensors weights only; packed/quantized checkpoint baking remains rejected. Existing supported adapter representations/key mappings apply; this does not add new convolutional or factorized-LoKr support. Incompatible/unmatched/ambiguous targets, unsupported tensors and non-finite results fail closed in GRAVITON, even with skip/lenient matching selected. Explicit preservation/strategy exclusions remain reported. Zero strength is a no-op, and input order does not select an anchor adapter. Adaptive scaling, Krea unchain and complete-Turbo baking cannot be combined with GRAVITON.
-- **Architecture policy:** the four dedicated bake profiles retain their existing preservation/strategy rules. Other listed presets use shared companion preservation and existing generic strategy classification; there are no newly validated architecture-specific preservation tables or inference-quality claims for those presets.
-- **Execution:** existing per-target CUDA/headroom checks, CPU/OOM fallback, streaming atomic publication, cancellation and no-overwrite policy are retained. GRAVITON needs a dense logical delta plus spectral workspace **per touched layer**, not an entire checkpoint; large matrices can be substantially more expensive than additive merging. GD spectra above 8192 use the kernel's existing rank-64 fallback. Dry runs validate and report the plan without materializing/factorizing tensors or writing artifacts. Settings and recipe reload retain the algorithm; composition metadata/recipes state its base-free semantics.
-
-This is an experimental community-derived method, not an inference-validated quality improvement. Compare matching prompt/seed renders before using or distributing an output.
 
 1. Switch to **LoRA Merge** mode in the topbar mode switch (Quantize | LoRA Merge | Model Merge)
 2. Select a base checkpoint in the Source panel
@@ -228,7 +216,7 @@ This is an experimental community-derived method, not an inference-validated qua
 7. Shape-mismatch diagnostics automatically detect LoRAs trained on different hidden dimensions and warn before merge
 8. The **Display & Output Name** field in the Source panel sets the merged output filename (shared across all merge modes). Start the merge from the sidebar **Start Merge** button
 
-Per-architecture strategy presets (LTX-2.3/LTX-2.5 All/Video/Audio, WAN 2.2 Balanced/Motion/Visuals, Krea 2 Balanced/Style/Content/Detail, MiniMax H3 Balanced/Motion/Visuals, MOSS Image Balanced/Attention/Feed-forward), supported LoRA formats, fused-QKV fan-in, the partial-match safety gate, consensus presets, and recipe reload are documented in [doc/lora-merge-strategies.md](doc/lora-merge-strategies.md).
+Per-architecture strategy presets (LTX-2.3/LTX-2.5 All/Video/Audio, WAN 2.2 Balanced/Motion/Visuals, Krea 2 Balanced/Style/Content, MiniMax H3 Balanced/Motion/Visuals, MOSS Image Balanced/Attention/Feed-forward), supported LoRA formats, fused-QKV fan-in, the partial-match safety gate, consensus weighting, and recipe reload are documented in [doc/lora-merge-strategies.md](doc/lora-merge-strategies.md).
 
 ### H3 pruning and coordinate-bound adapters
 
@@ -242,11 +230,10 @@ Switch to **LoRA Extract**, select the original checkpoint as Source and the com
 
 ### Merge LoRAs into a reusable adapter
 
-Switch to **Merge LoRAs**, add at least two LoRA, direct-LoKr, or `.diff` adapters, and set each adapter's strength and architecture strategy. No base checkpoint is needed: this creates a reusable adapter rather than baking a checkpoint. Select a consensus preset, output representation, and factorization settings; leave **Dry run** on for a compatibility preview, then turn it off to write the adapter and adjacent `.txt` recipe. A dry run checks planning, not the numerical factorization or inference quality. Compare renders in ComfyUI using the same prompt and seed before distributing the result.
+Switch to **Merge LoRAs**, add at least two LoRA, direct-LoKr, or `.diff` adapters, and set each adapter's strength and architecture strategy. No base checkpoint is needed: this creates a reusable adapter rather than baking a checkpoint. Select a merge method and, where shown, output representation and factorization settings; leave **Dry run** on for a compatibility preview, then turn it off to write the adapter and adjacent `.txt` recipe. A dry run checks planning, not the numerical factorization or inference quality. Compare renders in ComfyUI using the same prompt and seed before distributing the result.
 
 | Control | Effect |
 |---|---|
-| Consensus preset | **Balanced** (diversity weighting and comfort bandpass), **Conservative** (rejects weakly aligned rows), or **Neutral** (similarity weighting without diversity). H3 defaults to Balanced; other architectures default to Conservative when architecture selection changes. |
 | Output adapter | **Auto** chooses direct LoKr only for layers with compatible direct-LoKr input anchors, otherwise standard LoRA. **LoRA** writes SVD factors. **Direct LoKr** requires a compatible anchor for every output layer and can approximate the merged delta lossily. |
 | Max rank (0 = auto) | Caps standard LoRA SVD rank when positive. **0** removes the explicit cap but still defaults to the largest input rank per layer; larger ranks cost more memory, compute, and disk. |
 | Frobenius energy | Requested fraction of squared singular-value energy retained by LoRA SVD (default 0.99); a rank limit can prevent reaching it. This target does not apply to LoKr layers or guarantee visual quality. |
@@ -256,7 +243,7 @@ Switch to **Merge LoRAs**, add at least two LoRA, direct-LoKr, or `.diff` adapte
 
 Adapter composition rejects any input with no recognized LoRA/LoKr pairs or `.diff` patches before writing output, including standalone conditioning bridges with `fc1/fc2/fc3` weights and biases. Load those modules separately with a compatible runtime loader; full weights cannot safely be treated as LoRA deltas. Mixed adapters explicitly report every unsupported/unhandled tensor in logs, dry-run output, and the companion recipe; those tensors are not composed.
 
-For **LoRA Merge** (checkpoint baking), choose **Additive** to sum scaled deltas or **Consensus** to blend contributors targeting the same tensor before adding the result to the base. The consensus preset is used only with Consensus. Per-adapter strength, global strength, and architecture strategy apply before consensus; effective strength is limited to ±3. Adaptive scaling and Krea 2 Unchain are unavailable in checkpoint consensus mode. Preset thresholds and detailed input/output limitations: [LoRA merge strategies](doc/lora-merge-strategies.md).
+For **LoRA Merge** (checkpoint baking), keep **Same as ComfyUI** to get the result of loading the same LoRAs live. Alternatively choose **Additive** to sum scaled deltas while skipping protected layers, or **Consensus** to blend contributors targeting the same tensor before adding the result to the base. Per-adapter strength, global strength, and architecture strategy apply before consensus; effective strength is limited to ±3. Adaptive scaling and Krea 2 Unchain are unavailable in checkpoint consensus mode. Weighting details and input/output limitations: [LoRA merge strategies](doc/lora-merge-strategies.md).
 
 ### Diffusers → H3 LoRA conversion
 

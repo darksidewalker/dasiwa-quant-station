@@ -107,7 +107,7 @@ def test_native_streaming_output_preserves_non_allowlisted_bytes():
             events = _convert(tmp, {**tensors, **preserved}, {"config": '{"x":1}'})
         assert events[-1][1] == "W6A8 complete", events
         assert "4 quantized" in events[-1][0] and "6 preserved" in events[-1][0]
-        output = Path(tmp) / "output_w6a8.safetensors"
+        output = Path(tmp) / "output-w6a8.safetensors"
         with safe_open(output, framework="pt", device="cpu") as handle:
             assert len(handle.keys()) == 22
             assert handle.metadata()['config'] == '{"x":1}'
@@ -125,7 +125,7 @@ def test_native_streaming_output_preserves_non_allowlisted_bytes():
                 assert weight_key + '_correction' not in handle.keys()
             for key, tensor in preserved.items():
                 assert torch.equal(handle.get_tensor(key), tensor)
-        recipe = Path(str(output) + '.txt')
+        recipe = Path(output).with_suffix('.txt')
         assert recipe.exists() and 'bits=6' in recipe.read_text()
         assert 'codebook=False' in recipe.read_text() and 'scale_search=True' in recipe.read_text()
         assert not list(stage.iterdir())
@@ -146,7 +146,7 @@ def test_strict_source_guard_rejects_manifest_and_quantization_markers():
         with tempfile.TemporaryDirectory() as tmp:
             events = _convert(tmp, tensors, metadata)
             assert events[-1][1] == "Aborted: lossy source", events
-            assert not (Path(tmp) / "output_w6a8.safetensors").exists()
+            assert not (Path(tmp) / "output-w6a8.safetensors").exists()
             assert not list(Path(tmp).glob('.h3_stage_*'))
 
 
@@ -155,8 +155,8 @@ def test_zero_quantized_layers_never_publishes():
         events = _convert(tmp, {"final_layer.video_out.weight": torch.ones(2, 256)})
         assert events[-1][1].startswith("Aborted"), events
         assert "zero" in events[-1][0].lower(), events
-        assert not (Path(tmp) / "output_w6a8.safetensors").exists()
-        assert not (Path(tmp) / "output_w6a8.safetensors.txt").exists()
+        assert not (Path(tmp) / "output-w6a8.safetensors").exists()
+        assert not (Path(tmp) / "output-w6a8.txt").exists()
         assert not list(Path(tmp).glob('.h3_stage_*'))
 
 
@@ -206,9 +206,9 @@ def test_invalid_shapes_and_nonfinite_weights_are_rejected():
 
 
 def test_preexisting_output_and_recipe_are_never_overwritten():
-    for suffix in ('', '.txt'):
+    for existing in ('output-w6a8.safetensors', 'output-w6a8.txt'):
         with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / ('output_w6a8.safetensors' + suffix)
+            target = Path(tmp) / existing
             target.write_bytes(b'existing')
             events = _convert(tmp, {'blocks.0.mlp.fc1.weight': torch.ones(2, 256)})
             assert events[-1][1].startswith('Aborted')
@@ -225,14 +225,14 @@ def test_artifact_publication_failure_rolls_back_only_owned_recipe():
         (unrelated / 'keep').write_text('other job')
         def fail_artifact(src, dst):
             if str(dst).endswith('.safetensors'):
-                assert Path(str(dst) + '.txt').exists(), 'Recipe must precede publication'
+                assert Path(dst).with_suffix('.txt').exists(), 'Recipe must precede publication'
                 raise OSError('publication blocked')
             return real_link(src, dst)
         with mock.patch('core.safetensors_stream.os.link', side_effect=fail_artifact):
             events = _convert(tmp, {'blocks.0.mlp.fc1.weight': torch.ones(2, 256)})
         assert events[-1][1].startswith('Aborted') and 'publication blocked' in events[-1][0]
-        assert not (Path(tmp) / 'output_w6a8.safetensors').exists()
-        assert not (Path(tmp) / 'output_w6a8.safetensors.txt').exists()
+        assert not (Path(tmp) / 'output-w6a8.safetensors').exists()
+        assert not (Path(tmp) / 'output-w6a8.txt').exists()
         assert list(Path(tmp).glob('.h3_stage_*')) == [unrelated]
         assert (unrelated / 'keep').read_text() == 'other job'
 
@@ -248,7 +248,7 @@ def test_generator_close_cleans_owned_stage_without_publishing():
             assert len(list(Path(tmp).glob('.h3_stage_*'))) == 1
             generator.close()
         assert not list(Path(tmp).glob('.h3_stage_*'))
-        assert not (Path(tmp) / 'output_w6a8.safetensors').exists()
+        assert not (Path(tmp) / 'output-w6a8.safetensors').exists()
 
 
 def test_metadata_failure_does_not_publish():
@@ -256,8 +256,8 @@ def test_metadata_failure_does_not_publish():
         with mock.patch('core.w6a8_engine.merge_custom_metadata', side_effect=ValueError('metadata blocked')):
             events = _convert(tmp, {'blocks.0.mlp.fc1.weight': torch.ones(2, 256)})
         assert events[-1][1].startswith('Aborted') and 'metadata blocked' in events[-1][0]
-        assert not (Path(tmp) / 'output_w6a8.safetensors').exists()
-        assert not (Path(tmp) / 'output_w6a8.safetensors.txt').exists()
+        assert not (Path(tmp) / 'output-w6a8.safetensors').exists()
+        assert not (Path(tmp) / 'output-w6a8.txt').exists()
         assert not list(Path(tmp).glob('.h3_stage_*'))
 
 
@@ -317,7 +317,7 @@ def test_bf16_merged_source_is_accepted_without_weakening_tensor_guards():
     with tempfile.TemporaryDirectory() as tmp:
         events = _convert(tmp, {"blocks.0.mlp.fc1.weight": torch.ones(2, 256, dtype=torch.bfloat16)}, metadata)
         assert events[-1][1] == "W6A8 complete", events
-        assert (Path(tmp) / "output_w6a8.safetensors").exists()
+        assert (Path(tmp) / "output-w6a8.safetensors").exists()
 
 
 def load_tests(loader, tests, pattern):

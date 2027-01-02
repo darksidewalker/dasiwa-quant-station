@@ -685,7 +685,7 @@ func (s *Server) validateH3Request(req *H3Request, command string) error {
 		if _, err := os.Lstat(req.OutputPath); !os.IsNotExist(err) {
 			return fmt.Errorf("output already exists or cannot be accessed")
 		}
-		if _, err := os.Lstat(req.OutputPath + ".txt"); !os.IsNotExist(err) {
+		if _, err := os.Lstat(recipePath(req.OutputPath)); !os.IsNotExist(err) {
 			return fmt.Errorf("recipe destination already exists or cannot be accessed")
 		}
 	}
@@ -721,7 +721,7 @@ func (s *Server) runH3Command(ctx context.Context, cmd *exec.Cmd, job *Job, outp
 			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".h3_stage_") {
 				continue
 			}
-			for staged, target := range map[string]string{"recipe.txt": outputPaths[0] + ".txt", "artifact.safetensors": outputPaths[0]} {
+			for staged, target := range map[string]string{"recipe.txt": recipePath(outputPaths[0]), "artifact.safetensors": outputPaths[0]} {
 				owned, e1 := os.Lstat(filepath.Join(stage, entry.Name(), staged))
 				published, e2 := os.Lstat(target)
 				if e1 == nil && e2 == nil && owned.Mode().IsRegular() && published.Mode().IsRegular() && os.SameFile(owned, published) {
@@ -733,15 +733,34 @@ func (s *Server) runH3Command(ctx context.Context, cmd *exec.Cmd, job *Job, outp
 	return err
 }
 
+// normalizeInputs cleans the input_path/input_paths of the single-input adapter
+// converters. The UI sends input_paths; input_path stays valid for API clients.
+func (s *Server) normalizeInputs(single string, many []string) (string, []string, error) {
+	paths := []string{}
+	for _, path := range many {
+		if strings.TrimSpace(path) != "" {
+			paths = append(paths, cleanPath(path, s.modelsDir))
+		}
+	}
+	if len(paths) > 0 {
+		return "", paths, nil
+	}
+	if single == "" {
+		return "", nil, fmt.Errorf("input_path or input_paths is required")
+	}
+	return cleanPath(single, s.modelsDir), nil, nil
+}
+
 type LoraNormalizeRequest struct {
-	InputPath        string  `json:"input_path"`
-	OutputPath       string  `json:"output_path"`
-	OutputDir        string  `json:"output_dir"`
-	OutputName       string  `json:"output_name"`
-	Architecture     string  `json:"architecture"`
-	DiffToLoraEnergy float64 `json:"diff_to_lora_energy"`
-	LoKrToLoraEnergy float64 `json:"lokr_to_lora_energy"`
-	DryRun           bool    `json:"dry_run"`
+	InputPath        string   `json:"input_path,omitempty"`
+	InputPaths       []string `json:"input_paths,omitempty"`
+	OutputPath       string   `json:"output_path"`
+	OutputDir        string   `json:"output_dir"`
+	OutputName       string   `json:"output_name"`
+	Architecture     string   `json:"architecture"`
+	DiffToLoraEnergy float64  `json:"diff_to_lora_energy"`
+	LoKrToLoraEnergy float64  `json:"lokr_to_lora_energy"`
+	DryRun           bool     `json:"dry_run"`
 }
 
 func (s *Server) handleLoraNormalize(w http.ResponseWriter, r *http.Request) {
@@ -750,21 +769,28 @@ func (s *Server) handleLoraNormalize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.InputPath == "" {
-		writeError(w, http.StatusBadRequest, "input_path is required")
+	input, inputs, err := s.normalizeInputs(req.InputPath, req.InputPaths)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	req.InputPath, req.InputPaths = input, inputs
 	if req.DiffToLoraEnergy < 0 || req.DiffToLoraEnergy > 1 || req.LoKrToLoraEnergy < 0 || req.LoKrToLoraEnergy > 1 {
 		writeError(w, http.StatusBadRequest, "*_energy must be in [0,1] (0 = keep as-is)")
 		return
 	}
-	req.InputPath = cleanPath(req.InputPath, s.modelsDir)
-	if req.OutputDir == "" {
-		req.OutputDir = filepath.Dir(req.InputPath)
+	first := input
+	if len(inputs) > 0 {
+		first = inputs[0]
 	}
-	req.OutputDir = cleanPath(req.OutputDir, filepath.Dir(req.InputPath))
+	// Without an explicit folder every output lands next to its own input.
+	stageDir := filepath.Dir(first)
+	if req.OutputDir != "" {
+		req.OutputDir = cleanPath(req.OutputDir, stageDir)
+		stageDir = req.OutputDir
+	}
 	if req.OutputPath != "" {
-		req.OutputPath = cleanPath(req.OutputPath, req.OutputDir)
+		req.OutputPath = cleanPath(req.OutputPath, stageDir)
 	}
 	id := newID()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -776,7 +802,7 @@ func (s *Server) handleLoraNormalize(w http.ResponseWriter, r *http.Request) {
 		cmd := exec.CommandContext(ctx, s.python, filepath.Join(s.rootDir, "scripts", "go_bridge.py"), "lora-normalize", "--json", string(payload))
 		cmd.Dir = s.rootDir
 		cmd.Env = s.commandEnv()
-		if err := s.runH3Command(ctx, cmd, job, req.OutputDir, req.OutputPath); err != nil {
+		if err := s.runH3Command(ctx, cmd, job, stageDir, req.OutputPath); err != nil {
 			status := "failed"
 			if ctx.Err() != nil {
 				status = "stopped"
@@ -792,15 +818,17 @@ func (s *Server) handleLoraNormalize(w http.ResponseWriter, r *http.Request) {
 }
 
 type MossLoraConvertRequest struct {
-	InputPath   string  `json:"input_path"`
-	OutputPath  string  `json:"output_path"`
-	OutputDir   string  `json:"output_dir"`
-	OutputName  string  `json:"output_name"`
-	SvdEnergy   float64 `json:"svd_energy"`
-	SvdMaxRank  int     `json:"svd_max_rank"`
-	MergeDevice string  `json:"merge_device"`
-	CUDADevice  string  `json:"cuda_device"`
-	DryRun      bool    `json:"dry_run"`
+	InputPath    string   `json:"input_path,omitempty"`
+	InputPaths   []string `json:"input_paths,omitempty"`
+	KeepTextPart bool     `json:"keep_text_part"`
+	OutputPath   string   `json:"output_path"`
+	OutputDir    string   `json:"output_dir"`
+	OutputName   string   `json:"output_name"`
+	SvdEnergy    float64  `json:"svd_energy"`
+	SvdMaxRank   int      `json:"svd_max_rank"`
+	MergeDevice  string   `json:"merge_device"`
+	CUDADevice   string   `json:"cuda_device"`
+	DryRun       bool     `json:"dry_run"`
 }
 
 func (s *Server) handleMossLoraConvert(w http.ResponseWriter, r *http.Request) {
@@ -809,21 +837,28 @@ func (s *Server) handleMossLoraConvert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.InputPath == "" {
-		writeError(w, http.StatusBadRequest, "input_path is required")
+	input, inputs, err := s.normalizeInputs(req.InputPath, req.InputPaths)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	req.InputPath, req.InputPaths = input, inputs
 	if req.SvdEnergy < 0 || req.SvdEnergy > 1 || req.SvdMaxRank < 0 {
 		writeError(w, http.StatusBadRequest, "svd_energy must be in [0,1] (0 = exact stacking) and svd_max_rank >= 0")
 		return
 	}
-	req.InputPath = cleanPath(req.InputPath, s.modelsDir)
-	if req.OutputDir == "" {
-		req.OutputDir = filepath.Dir(req.InputPath)
+	first := input
+	if len(inputs) > 0 {
+		first = inputs[0]
 	}
-	req.OutputDir = cleanPath(req.OutputDir, filepath.Dir(req.InputPath))
+	// Without an explicit folder every output lands next to its own input.
+	stageDir := filepath.Dir(first)
+	if req.OutputDir != "" {
+		req.OutputDir = cleanPath(req.OutputDir, stageDir)
+		stageDir = req.OutputDir
+	}
 	if req.OutputPath != "" {
-		req.OutputPath = cleanPath(req.OutputPath, req.OutputDir)
+		req.OutputPath = cleanPath(req.OutputPath, stageDir)
 	}
 	id := newID()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -835,7 +870,7 @@ func (s *Server) handleMossLoraConvert(w http.ResponseWriter, r *http.Request) {
 		cmd := exec.CommandContext(ctx, s.python, filepath.Join(s.rootDir, "scripts", "go_bridge.py"), "moss-lora-convert", "--json", string(payload))
 		cmd.Dir = s.rootDir
 		cmd.Env = s.commandEnv()
-		if err := s.runH3Command(ctx, cmd, job, req.OutputDir, req.OutputPath); err != nil {
+		if err := s.runH3Command(ctx, cmd, job, stageDir, req.OutputPath); err != nil {
 			status := "failed"
 			if ctx.Err() != nil {
 				status = "stopped"
@@ -921,6 +956,7 @@ type LoraSpec struct {
 
 type LoraMergeRequest struct {
 	H3TurboComplete        bool       `json:"h3_turbo_complete"`
+	MossTurboComplete      bool       `json:"moss_turbo_complete"`
 	PreserveLoaderMetadata *bool      `json:"preserve_loader_metadata,omitempty"`
 	BasePath               string     `json:"base_path"`
 	ModelsDir              string     `json:"models_dir"`
@@ -944,6 +980,11 @@ type LoraMergeRequest struct {
 	VRAMHeadroomMB         int        `json:"vram_headroom_mb"`
 	Watermark              bool       `json:"watermark"`
 }
+
+// Older clients may still send consensus_preset; only the former "balanced" exists.
+const removedPresetMessage = "consensus_preset was removed except for \"balanced\", which is always used"
+
+const removedGravitonMessage = "GRAVITON was removed from LoRA merging because it gave the same result as additive; use additive or comfyui"
 
 type LoraComposeRequest struct {
 	MergeAlgorithm  string     `json:"merge_algorithm"`
@@ -1175,7 +1216,7 @@ func (s *Server) handleModelMerge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"job_id": id})
 }
 
-// resolveAdapterOutput matches TensorSpool's exact artifact and artifact+".txt"
+// resolveAdapterOutput matches TensorSpool's exact artifact and recipePath
 // destinations before launch, so cancellation can unlink only owned publications.
 func resolveAdapterOutput(outputPath, outputName, outputDir, defaultName string, inputs ...string) (string, error) {
 	if outputName != "" && (filepath.Base(outputName) != outputName || strings.ContainsAny(outputName, "/\\") || outputName == "." || outputName == "..") {
@@ -1191,7 +1232,7 @@ func resolveAdapterOutput(outputPath, outputName, outputDir, defaultName string,
 	if !strings.HasSuffix(strings.ToLower(outputPath), ".safetensors") {
 		outputPath += ".safetensors"
 	}
-	for _, target := range []string{outputPath, outputPath + ".txt"} {
+	for _, target := range []string{outputPath, recipePath(outputPath)} {
 		if _, err := os.Lstat(target); !os.IsNotExist(err) {
 			return "", fmt.Errorf("output or recipe already exists or cannot be accessed: %s", target)
 		}
@@ -1241,16 +1282,28 @@ func (s *Server) handleLoraMerge(w http.ResponseWriter, r *http.Request) {
 	if req.MergeAlgorithm == "" {
 		req.MergeAlgorithm = "additive"
 	}
-	if req.MergeAlgorithm != "additive" && req.MergeAlgorithm != "consensus" && req.MergeAlgorithm != "graviton" {
-		writeError(w, http.StatusBadRequest, "merge_algorithm must be additive, consensus, or graviton")
+	if req.MergeAlgorithm == "graviton" {
+		writeError(w, http.StatusBadRequest, removedGravitonMessage)
 		return
 	}
-	if req.MergeAlgorithm == "graviton" && (req.Adaptive || req.Krea2Unchain) {
-		writeError(w, 400, "GRAVITON cannot use adaptive scaling or Krea 2 unchain")
+	if !containsString([]string{"comfyui", "additive", "consensus"}, req.MergeAlgorithm) {
+		writeError(w, http.StatusBadRequest, "merge_algorithm must be comfyui, additive, or consensus")
+		return
+	}
+	if req.MergeAlgorithm == "comfyui" && req.Adaptive {
+		writeError(w, http.StatusBadRequest, "ComfyUI mode cannot use adaptive scaling")
+		return
+	}
+	if req.MossTurboComplete && req.Architecture != "MOSS Image" {
+		writeError(w, 400, "MOSS Turbo complete requires the MOSS Image architecture")
 		return
 	}
 	if req.H3TurboComplete && (req.Architecture != "MiniMax H3" || req.MergeAlgorithm != "additive" || req.Adaptive) {
 		writeError(w, 400, "complete Turbo requires MiniMax H3 additive baking without adaptive scaling")
+		return
+	}
+	if req.MergeAlgorithm == "consensus" && req.ConsensusPreset != "" && req.ConsensusPreset != "balanced" {
+		writeError(w, http.StatusBadRequest, removedPresetMessage)
 		return
 	}
 	if req.MergeAlgorithm == "consensus" && len(req.Loras) < 2 {
@@ -1279,7 +1332,7 @@ func (s *Server) handleLoraMerge(w http.ResponseWriter, r *http.Request) {
 		req.Loras[i].Path = cleanPath(req.Loras[i].Path, s.modelsDir)
 		inputs = append(inputs, req.Loras[i].Path)
 	}
-	output, err := resolveAdapterOutput(req.OutputPath, req.OutputName, req.OutputDir, "ltx23_lora_merged.safetensors", inputs...)
+	output, err := resolveAdapterOutput(req.OutputPath, req.OutputName, req.OutputDir, derivedName(req.BasePath, "merged"), inputs...)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1312,8 +1365,8 @@ func (s *Server) handleLoraCompose(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "merge_device must be auto, cpu or cuda")
 		return
 	}
-	if req.ConsensusPreset != "" && !containsString([]string{"balanced", "conservative", "neutral"}, req.ConsensusPreset) {
-		writeError(w, 400, "invalid consensus_preset")
+	if req.MergeAlgorithm == "consensus" && req.ConsensusPreset != "" && req.ConsensusPreset != "balanced" {
+		writeError(w, 400, removedPresetMessage)
 		return
 	}
 	if req.CUDADevice != "" && req.CUDADevice != "cuda" {
@@ -1323,8 +1376,12 @@ func (s *Server) handleLoraCompose(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !containsString([]string{"consensus", "additive", "graviton"}, req.MergeAlgorithm) {
-		writeError(w, 400, "merge_algorithm must be consensus, additive, or graviton")
+	if req.MergeAlgorithm == "graviton" {
+		writeError(w, 400, removedGravitonMessage)
+		return
+	}
+	if !containsString([]string{"comfyui", "consensus", "additive"}, req.MergeAlgorithm) {
+		writeError(w, 400, "merge_algorithm must be comfyui, consensus, or additive")
 		return
 	}
 	if len(req.Loras) < 2 {
@@ -1449,10 +1506,7 @@ func (s *Server) handleLoraExtract(w http.ResponseWriter, r *http.Request) {
 		req.OutputDir = filepath.Dir(req.MergedPath)
 	}
 	req.OutputDir = cleanPath(req.OutputDir, filepath.Dir(req.MergedPath))
-	defaultName := "minimax_h3_extracted_lora.safetensors"
-	if req.Recipe == "generic" {
-		defaultName = "checkpoint_delta_lora.safetensors"
-	}
+	defaultName := derivedName(req.MergedPath, "extract")
 	output, err := resolveAdapterOutput(req.OutputPath, req.OutputName, req.OutputDir, defaultName, req.BasePath, req.MergedPath, req.PrunedTargetPath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1543,7 +1597,7 @@ func (s *Server) runQuantizeJob(ctx context.Context, job *Job, req QuantizeReque
 	cmd.Dir = s.rootDir
 	cmd.Env = s.commandEnv()
 	if containsString(req.Formats, "W6A8") {
-		output := filepath.Join(req.OutputDir, req.ModelName+"_w6a8.safetensors")
+		output := filepath.Join(req.OutputDir, quantStem(req.ModelName, "w6a8")+".safetensors")
 		job.setStatus("running")
 		err := os.MkdirAll(req.OutputDir, 0755)
 		if err == nil {

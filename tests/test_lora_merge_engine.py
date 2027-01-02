@@ -1175,6 +1175,34 @@ class LoraMergeEngineTests(unittest.TestCase):
             self.assertTrue(torch.allclose(merged["adaln_single.linear.weight"].float(), torch.ones(8, 4)))
 
 
+    def test_skips_ff_bias_patches_on_biasless_ltx25_base(self):
+        # LTX-2.3 has ff.net.0.proj.bias and ff.net.2.bias; LTX-2.5 has
+        # ff_bias=False. A 2.3-extracted LoRA's .diff_b patches for those
+        # biases have no target in a 2.5 base — the merge must skip them
+        # with a report, not fail the whole bake (version skew).
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            base, lora, out = tmp / "base.safetensors", tmp / "lora.safetensors", tmp / "out.safetensors"
+            save_file({
+                "model.diffusion_model.transformer_blocks.0.ff.net.0.proj.weight": torch.zeros(8, 4, dtype=torch.bfloat16),
+                "model.diffusion_model.transformer_blocks.0.ff.net.2.weight": torch.zeros(4, 8, dtype=torch.bfloat16),
+            }, str(base))
+            save_file({
+                "diffusion_model.transformer_blocks.0.ff.net.0.proj.diff_b": torch.ones(8),
+                "diffusion_model.transformer_blocks.0.ff.net.2.diff_b": torch.ones(4),
+            }, str(lora))
+            events = list(run_lora_merge({
+                "base_path": str(base), "loras": [{"path": str(lora), "strength": 1.0}],
+                "output_path": str(out), "strategy": "All", "architecture": "LTX-2.5",
+                "global_strength": 1.0, "adaptive": False, "dry_run": True,
+                "strict_matching": True, "merge_device": "cpu",
+                "merge_algorithm": "additive",
+            }))
+            self.assertEqual(events[-1].get("status"), "dry-run complete")
+            text = "".join(e.get("text", "") for e in events)
+            self.assertIn("skipped_missing_bias", text)
+
+
 class H3AndLoKrMergeTests(unittest.TestCase):
     """MiniMax H3 underscore-key LoRAs and LoKr (Kronecker) adapters."""
 

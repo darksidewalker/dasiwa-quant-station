@@ -4,30 +4,57 @@ Back to [README](../README.md)
 
 Quant Station has two distinct adapter workflows:
 
-- **LoRA Merge** bakes adapters into a selected base checkpoint. `Additive` is conventional weighted addition. `Consensus` reconstructs effective deltas, blends contributors targeting the same tensor, then adds one consensus delta to the base.
-- **Merge LoRAs** needs no base checkpoint. It consensus-merges two or more adapters and factorizes the result into a reusable standard LoRA, direct LoKr, or Auto mixed adapter.
+- **LoRA Merge** bakes adapters into a selected base checkpoint.
+- **Merge LoRAs** needs no base checkpoint. It combines two or more adapters into one reusable adapter file.
+
+## Which merge method?
+
+| Method | What it does | Use it for |
+|---|---|---|
+| **Same as ComfyUI** (`comfyui`, UI default) | Applies every layer of every LoRA, in list order, at the strength you set | Everything, unless you need one of the rows below |
+| **Additive** (`additive`) | Same sum, but skips protected layers (timestep/AdaLN, input/output, norms). In Merge LoRAs: sum, then compression to a rank | Keeping the base model's conditioning untouched; smaller LoRA files |
+| **Consensus** (`consensus`) | Weighted average per row instead of a sum | Several versions of the same LoRA. Not for combining different styles |
+
+Measured on random block layers of real Krea 2 and MiniMax H3 LoRAs, all at strength 1. "Strength left" is the least-squares share of each input LoRA in the result:
+
+| Method | Strength left, 2 LoRAs | 3 LoRAs | 4 LoRAs |
+|---|---|---|---|
+| ComfyUI / Additive | 1.00 each | 1.00 each | 1.00 each |
+| Consensus | 0.55-0.76 | 0.40-0.45 | 0.33-0.36 |
+
+**GRAVITON** was removed from LoRA merging and stays in Model Merge. Baking a LoRA stack is its end point (`B = base + sum`, `t = 1`), where the sign and geodesic steps return `B`, and a low-rank delta leaves the noise filter nothing to remove. On a real Krea 2 base with three LoRAs the result matched plain addition to four decimals on all 14 tested layers.
+
+### Same as ComfyUI
+
+- **Reference:** `comfy/lora.py` and `comfy/weight_adapter`. Key names, alpha handling, patch order and duplicate handling follow ComfyUI. Names ComfyUI does not load are not baked either and are listed in the log; if half or more of a file is affected, the run stops. Use **Normalize LoRA** to fix such files.
+- **Supported:** LoRA, DoRA, LoHa, direct and factorized LoKr, `.diff`, `.diff_b`, `w_norm`/`b_norm`, `set_weight`, split q/k/v on fused QKV (MOSS) and attention settings (`comfy_attention.config`, stored in the checkpoint). LoCon mid weights, Tucker LoHa/LoKr, GLoRA, OFT/BOFT and `reshape_weight` stop the run with an error.
+- **Checked** tensor by tensor against ComfyUI's own code on full BF16 checkpoints: MOSS Image bit-identical (379/379); Krea 2 and pruned H3 identical except for BF16 rounding on about one value per million or fewer. This compares weights, not rendered images. LTX and WAN are covered by synthetic tensors only. Repeat the synthetic check with `DASIWA_COMFYUI_PATH=<ComfyUI> PYTHONPATH=. <ComfyUI python> tests/test_comfy_stack.py`.
+- **Not the same any more** when a LoRA is limited to some layers, Protect Token Refiner or Unchain is on; the UI says so. Text-encoder patches are not part of a diffusion checkpoint: keep loading that LoRA on the CLIP model.
+- **Quantizing afterwards:** baking into BF16 and then quantizing is not bit-identical to loading LoRAs live on an already quantized model. Compare against the live stack on the same BF16 base.
+- The turbo switches are not needed: timestep layers are always included.
+- **Merge LoRAs** in this mode joins the factors without SVD, so ranks add up (32 + 64 = 96). Load the file at strength 1. LoKr that overlaps another adapter, DoRA and LoHa cannot be joined without loss and are refused; bake those instead.
+
+API and CLI requests without `merge_algorithm` keep their old defaults (`additive` for baking, `consensus` for composing), and old recipes reload with the method they were made with.
 
 ## Consensus-Weighted Blending
 
-For every row, CWB computes a median consensus direction, cosine similarity for every contributor, rejects similarities below the preset threshold, raises accepted similarity to `power_alpha`, optionally applies the diversity term, normalizes weights, blends, and optionally restores the contributors' average row norm. If every contributor is rejected, it falls back to equal weights. A layer supplied by one adapter is kept as a singleton; missing layers are not treated as zero contributors.
+For every row, CWB computes the median direction and each contributor's cosine similarity `s` to it, and weights contributors by `s² · (1.5 − s)⁴`. Contributors pointing away from the median get weight 0. The weighted average is rescaled to the contributors' mean row norm. If every weight is 0, it falls back to equal weights. A layer supplied by one adapter is kept as it is; missing layers are not treated as zero contributors.
 
-| Preset | Threshold | Alpha | Diversity beta | Norm rescale | Comfort bandpass |
-|---|---:|---:|---:|:---:|:---:|
-| Balanced | 0.00 | 2.00 | 4.00 | yes | yes |
-| Conservative | 0.35 | 1.25 | 0.00 | no | no |
-| Neutral | 0.00 | 2.00 | 0.00 | yes | no |
+This is the former **Balanced** preset. Conservative and Neutral were removed: on real LoRAs they spread the strength less evenly (one LoRA kept 0.92 and the other 0.16 in the worst case). Requests that still name them are refused.
 
 Useful starting defaults, not universal quality claims:
 
-| Architecture | Consensus | Layer strategy | Adapter strength | Global | Strict | Dry-run |
-|---|---|---|---:|---:|:---:|:---:|
-| MiniMax H3 | Balanced | Balanced | 1.0 | 1.0 | yes | yes |
-| LTX-2.3 | Conservative | All | 1.0 | 1.0 | yes | yes |
-| LTX-2.5 | Conservative | All | 1.0 | 1.0 | yes | yes |
+| Architecture | Layer strategy | Adapter strength | Global | Strict | Dry-run |
+|---|---|---:|---:|:---:|:---:|
+| MiniMax H3 | Balanced | 1.0 | 1.0 | yes | yes |
+| LTX-2.3 | All | 1.0 | 1.0 | yes | yes |
+| LTX-2.5 | All | 1.0 | 1.0 | yes | yes |
 
 Alpha normalization, per-adapter strength, global strength, and architecture strategy are applied before consensus. Effective strength is limited to ±3. Adaptive scaling and Krea 2 unchain are intentionally unavailable with checkpoint consensus because they alter the same delta semantics.
 
-## Architecture Strategies
+## Architecture Strategies (layer filters)
+
+The UI shows these as "All layers", "Attention only" and so on; the names below are the API and recipe values. `Balanced` and `All` both mean all layers.
 
 **MiniMax H3 strategies** (Balanced, Motion, Visuals): classify `attn.qkv_proj`, `attn.out_proj`, `mlp.fc1`, `mlp.fc2`, token-refiner, structural/preserved, and other keys. Structural AdaLN/modulation/norm/rope and baked companion tensors remain untouched.
 
@@ -35,7 +62,7 @@ Alpha normalization, per-adapter strength, global strength, and architecture str
 
 **WAN 2.2 strategies** (Balanced, Motion, Visuals): preserve modulation, patch embedding, norms, and baked companions. WAN has no Audio strategy.
 
-**Krea 2 strategies** (Balanced, Style, Content, Detail): Style favors attention; Content favors feed-forward; Detail applies a mild global boost. Structural and normalization tensors remain preserved.
+**Krea 2 strategies** (Balanced, Style, Content): Style merges attention only; Content merges feed-forward only. Structural and normalization tensors remain preserved.
 
 **MOSS Image strategies** (Balanced, Attention, Feed-forward): classify `layers.N.proj.qkv` (fused attention), `proj.o`, `proj.ffn_up_gate`, `proj.ffn_down`, embedder/output, norm/modulation, and other keys. Rope, per-block and QK norms, time/text/video embedders, modulation and the final norm stay preserved. MOSS is an image DiT, so the presets split by subnet rather than motion/visuals.
 
@@ -59,7 +86,7 @@ All composition output is written atomically. Dry-run writes no output and repor
 
 ## Recipe Reload
 
-Every quantization, checkpoint merge, and adapter composition writes a human-readable `.txt` recipe alongside its output. Use **Load Recipe** to restore a previous run. Composition recipes start with `DaSiWa LoRA Compose Recipe` and record all source adapters, strengths, consensus settings, output policy, and per-layer factorization report.
+Every quantization, checkpoint merge, and adapter composition writes a human-readable `.txt` recipe alongside its output, with the same file name. Use **Load Recipe** to restore a previous run. Composition recipes start with `DaSiWa LoRA Compose Recipe` and record all source adapters, strengths, consensus settings, output policy, and per-layer factorization report.
 
 ## References
 

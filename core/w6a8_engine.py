@@ -9,6 +9,7 @@ from safetensors import safe_open
 
 from core.layer_config_builder import BAKED_VAE_PATTERNS, PRESERVE_PATTERNS
 from core.metadata_manager import merge_custom_metadata
+from core.output_naming import FORMAT_TAGS, quant_stem
 from core.safetensors_stream import TensorSpool, destination, read_header
 from utils.arch_detector import verify_architecture_match
 
@@ -197,7 +198,7 @@ def run_w6a8_conversion(output_dir: str, source_path: str, model_name: str,
         if not arch_ok:
             yield arch_msg, "Aborted: architecture mismatch"
             return
-        output = destination({"output_dir": output_dir}, f"{model_name}_w6a8.safetensors",
+        output = destination({"output_dir": output_dir}, f"{quant_stem(model_name, FORMAT_TAGS['W6A8'])}.safetensors",
                              inputs=(source_path,))
         _w6_layout()
         keys = [key for key in header if key != "__metadata__"]

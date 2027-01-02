@@ -112,7 +112,7 @@ class Int4ConvRotEngineTests(unittest.TestCase):
 
             self.assertEqual(events[-1][1], "INT4 ConvRot complete")
             self.assertGreater(len(events), 2)
-            output = Path(tmp) / "output_int4_convrot.safetensors"
+            output = Path(tmp) / "output-int4-convrot.safetensors"
             with safe_open(output, framework="pt", device="cpu") as handle:
                 metadata = handle.metadata()
                 layers = __import__("json").loads(metadata["_quantization_metadata"])["layers"]

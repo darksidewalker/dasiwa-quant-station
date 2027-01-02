@@ -69,7 +69,7 @@ func TestH3DiffusersRestoredRecipeDryRunExistingDestination(t *testing.T) {
 		t.Fatalf("fixture: %v %s", err, out)
 	}
 	original, _ := os.ReadFile(output)
-	recipe, err := os.ReadFile(output + ".txt")
+	recipe, err := os.ReadFile(recipePath(output))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ finished:
 	if !completed {
 		t.Fatal("missing dry-run completion")
 	}
-	for path, want := range map[string]string{output: string(original), output + ".txt": string(recipe)} {
+	for path, want := range map[string]string{output: string(original), recipePath(output): string(recipe)} {
 		got, err := os.ReadFile(path)
 		if err != nil || string(got) != want {
 			t.Fatalf("dry run changed %s: %v", path, err)
@@ -144,6 +144,7 @@ func TestH3TurboValidation(t *testing.T) {
 	for _, payload := range []string{
 		`{"base_path":"base","loras":[{"path":"a"}],"architecture":"WAN 2.2","h3_turbo_complete":true}`,
 		`{"base_path":"base","loras":[{"path":"a"},{"path":"b"}],"architecture":"MiniMax H3","merge_algorithm":"consensus","h3_turbo_complete":true}`,
+		`{"base_path":"base","loras":[{"path":"a"}],"architecture":"Krea 2","moss_turbo_complete":true}`,
 	} {
 		r := httptest.NewRecorder()
 		s.handleLoraMerge(r, httptest.NewRequest("POST", "/api/lora/merge", strings.NewReader(payload)))
@@ -171,14 +172,14 @@ func TestH3ExactRecipeDestination(t *testing.T) {
 	src := filepath.Join(d, "base.safetensors")
 	os.WriteFile(src, []byte("fixture"), 0600)
 	out := filepath.Join(d, "out.SAFETENSORS")
-	os.WriteFile(out+".txt", []byte("owned recipe"), 0600)
+	os.WriteFile(recipePath(out), []byte("owned recipe"), 0600)
 	s := &Server{modelsDir: d}
 	req := H3Request{BasePath: src, FoldMode: "independent", OutputPath: out}
 	if err := s.validateH3Request(&req, "h3-prune"); err == nil {
 		t.Fatal("accepted existing exact writer sidecar")
 	}
-	os.Remove(out + ".txt")
-	os.WriteFile(filepath.Join(d, "out.txt"), []byte("unrelated"), 0600)
+	os.Remove(recipePath(out))
+	os.WriteFile(out+".txt", []byte("unrelated"), 0600)
 	req = H3Request{BasePath: src, FoldMode: "independent", OutputPath: out}
 	if err := s.validateH3Request(&req, "h3-prune"); err != nil {
 		t.Fatalf("unrelated sidecar blocked output: %v", err)
@@ -245,7 +246,7 @@ func TestH3CancellationCleansOnlyOwnedStaging(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(foreign, "payload")); err != nil || string(data) != "foreign" {
 		t.Fatal("foreign staging changed")
 	}
-	for _, path := range []string{"out.safetensors", "out.safetensors.txt"} {
+	for _, path := range []string{"out.safetensors", "out.txt"} {
 		if _, err := os.Lstat(filepath.Join(d, path)); !os.IsNotExist(err) {
 			t.Fatalf("published cancelled artifact: %s", path)
 		}
@@ -384,7 +385,7 @@ func TestExtractionCancellationCleansOnlyOwnedStaging(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(foreign, "payload")); err != nil || string(data) != "foreign" {
 		t.Fatal("foreign staging changed")
 	}
-	for _, path := range []string{"out.safetensors", "out.safetensors.txt"} {
+	for _, path := range []string{"out.safetensors", "out.txt"} {
 		if _, err := os.Lstat(filepath.Join(d, path)); !os.IsNotExist(err) {
 			t.Fatalf("published cancelled artifact: %s", path)
 		}
@@ -440,7 +441,7 @@ func TestCompositionCancellationCleansOnlyOwnedStaging(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(foreign, "payload")); err != nil || string(data) != "foreign" {
 		t.Fatal("foreign staging changed")
 	}
-	for _, path := range []string{"out.safetensors", "out.safetensors.txt"} {
+	for _, path := range []string{"out.safetensors", "out.txt"} {
 		if _, err := os.Lstat(filepath.Join(d, path)); !os.IsNotExist(err) {
 			t.Fatalf("published cancelled artifact: %s", path)
 		}
@@ -505,7 +506,7 @@ func TestH3CancellationDuringPublicationRemovesOwnedSidecar(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(foreign, "payload")); err != nil || string(data) != "foreign" {
 		t.Fatal("foreign staging changed")
 	}
-	for _, path := range []string{"out.safetensors", "out.safetensors.txt"} {
+	for _, path := range []string{"out.safetensors", "out.txt"} {
 		if _, err := os.Lstat(filepath.Join(d, path)); !os.IsNotExist(err) {
 			t.Fatalf("published cancelled artifact: %s", path)
 		}
@@ -586,7 +587,7 @@ func TestH3PruneRealBridgeExplicitUppercaseDestination(t *testing.T) {
 		}
 	}
 finished:
-	for _, path := range []string{output, output + ".txt"} {
+	for _, path := range []string{output, recipePath(output)} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("missing exact artifact: %s: %v", path, err)
 		}
@@ -645,7 +646,7 @@ func testAdapterPublicationCancellation(t *testing.T, bake bool, outputName stri
 	r := httptest.NewRecorder()
 	output := filepath.Join(chosen, outputName)
 	if outputName == "" {
-		output = filepath.Join(chosen, "minimax_h3_extracted_lora.safetensors")
+		output = filepath.Join(chosen, derivedName(modified, "extract"))
 	}
 	if !strings.HasSuffix(strings.ToLower(output), ".safetensors") {
 		output += ".safetensors"
@@ -690,7 +691,7 @@ waitReady:
 		}
 	}
 	// Verify exact publication targets are hard links to the private job's inode.
-	published := map[string]string{"recipe.txt": output + ".txt"}
+	published := map[string]string{"recipe.txt": recipePath(output)}
 	if linkNumber == 2 {
 		published["artifact.safetensors"] = output
 	}
@@ -725,7 +726,7 @@ waitReady:
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancellation did not finish")
 	}
-	for _, path := range []string{output, output + ".txt"} {
+	for _, path := range []string{output, recipePath(output)} {
 		if replaceArtifact && path == output {
 			if data, err := os.ReadFile(path); err != nil || string(data) != "foreign" {
 				t.Fatal("foreign replacement changed")
@@ -778,7 +779,7 @@ func TestAdapterDestinationsRejectUnsafeBeforeLaunch(t *testing.T) {
 		}
 	}
 	out := filepath.Join(d, "out.SAFETENSORS")
-	if err := os.WriteFile(out+".txt", []byte("foreign"), 0600); err != nil {
+	if err := os.WriteFile(recipePath(out), []byte("foreign"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	dangling := filepath.Join(d, "dangling.safetensors")
@@ -804,7 +805,7 @@ func TestAdapterDestinationsRejectUnsafeBeforeLaunch(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{base, modified, adapter, out + ".txt"} {
+	for _, path := range []string{base, modified, adapter, recipePath(out)} {
 		if data, err := os.ReadFile(path); err != nil || string(data) != "foreign" {
 			t.Fatalf("foreign destination changed: %s", path)
 		}

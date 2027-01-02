@@ -8,11 +8,12 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 import torch
 from safetensors import safe_open
+from core.output_naming import derived_name, recipe_path as recipe_path_for
 from core.safetensors_stream import TensorSpool, destination, read_header
 
 from utils.lora_inspector import discover_lora_pairs, discover_diff_patches, read_safetensors_manifest
 from core.metadata_manager import merge_custom_metadata, read_source_metadata, reject_quantized_merge_source
-from core.consensus_merge import ConsensusStats, merge_consensus_rows, resolve_consensus_preset
+from core.consensus_merge import ConsensusStats, check_consensus_preset, merge_consensus_rows
 
 
 MAX_EFFECTIVE_LORA_STRENGTH = 3.0
@@ -94,11 +95,15 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     protect_token_refiner = bool(payload.get("protect_token_refiner", False))
     merge_algorithm = _normalize_merge_algorithm(payload.get("merge_algorithm"))
     turbo_complete = bool(payload.get("h3_turbo_complete", False))
+    moss_turbo = bool(payload.get("moss_turbo_complete", False))
+    if moss_turbo and architecture != "MOSS Image":
+        raise ValueError("MOSS Turbo complete requires the MOSS Image architecture")
     if turbo_complete and (architecture != "MiniMax H3" or merge_algorithm != "additive"):
         raise ValueError("H3 Turbo complete requires MiniMax H3 and additive baking")
     if turbo_complete and adaptive:
         raise ValueError("H3 Turbo complete requires adaptive scaling disabled")
-    consensus_settings = resolve_consensus_preset(payload.get("consensus_preset"), architecture)
+    if merge_algorithm == "consensus":
+        check_consensus_preset(payload)
     if merge_algorithm == "consensus" and len(loras) < 2:
         raise ValueError("consensus merge requires at least two LoRAs")
     if merge_algorithm == "consensus" and adaptive:
@@ -106,25 +111,22 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     if merge_algorithm == "consensus" and krea2_unchain:
         raise ValueError("Krea 2 unchain cannot be combined with consensus merge")
 
-    if merge_algorithm == "graviton" and (adaptive or krea2_unchain):
-        raise ValueError("GRAVITON cannot use adaptive scaling or Krea 2 unchain")
+    if merge_algorithm == "comfyui" and adaptive:
+        raise ValueError("ComfyUI mode cannot use adaptive scaling")
     _validate_lora_strengths(loras, global_strength)
 
     is_preserved, classify_key, strat_mult = _get_profile(architecture)
-    if merge_algorithm == "graviton":
-        from core.graviton_adapter import preserved_key
-        preserved_key("", architecture, lambda key: False)
-        profile_preserved = is_preserved
-        is_preserved = lambda key: preserved_key(key, architecture, profile_preserved)
     if turbo_complete:
         from utils.minimax_h3_layer_profiles import is_h3_turbo_update_key
         default_preserved = is_preserved
         is_preserved = lambda key: default_preserved(key) and not is_h3_turbo_update_key(key)
+    is_moss_turbo_key = lambda key: False
+    if moss_turbo:
+        from utils.moss_layer_profiles import is_moss_turbo_update_key as is_moss_turbo_key
+        moss_preserved = is_preserved
+        is_preserved = lambda key: moss_preserved(key) and not is_moss_turbo_key(key)
 
-    yield _log(f"LoRA merge init\nBase: {base_path}\nArchitecture: {architecture}\nStrategy: {strategy}\nAlgorithm: {merge_algorithm}\nConsensus preset: {consensus_settings.name}\nAdaptive: {'yes' if adaptive else 'no'}\nDry run: {'yes' if dry_run else 'no'}\nMerge device: requested={merge_device} cuda_device={cuda_device} headroom={vram_headroom_mb}MB\n")
-    if merge_algorithm == "graviton":
-        from core.graviton_adapter import BAKE_SEMANTICS
-        yield _log(BAKE_SEMANTICS + "\n")
+    yield _log(f"LoRA merge init\nBase: {base_path}\nArchitecture: {architecture}\nStrategy: {strategy}\nAlgorithm: {merge_algorithm}\nAdaptive: {'yes' if adaptive else 'no'}\nDry run: {'yes' if dry_run else 'no'}\nMerge device: requested={merge_device} cuda_device={cuda_device} headroom={vram_headroom_mb}MB\n")
     yield _log(f"Protect Token Refiner: {'yes' if protect_token_refiner else 'no'} (checkpoint baking only)\n")
     reject_quantized_merge_source(base_path)
     base_metadata = read_source_metadata(base_path)
@@ -140,6 +142,12 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             table = bf.get_tensor(table_keys[0]).to(torch.float32).contiguous()
             base_gauge = hashlib.sha256(table.numpy().tobytes()).hexdigest()
     yield _status(f"Inspected base: {len(base_manifest)} tensors")
+    comfy_keys = None
+    extra_tensors: Dict[str, Tuple[str, str]] = {}  # output key -> (adapter, tensor name)
+    if merge_algorithm == "comfyui":
+        from core import comfy_stack
+        comfy_keys = comfy_stack.build_key_map(base_manifest, architecture, base_metadata)
+        yield _log("ComfyUI mode: every layer a LoRA targets is patched, in list order; nothing is protected.\n")
 
     reports: List[Dict[str, Any]] = []
     matched_ops: List[Dict[str, Any]] = []
@@ -157,23 +165,70 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         lora_strength = float(lora_spec.get("strength", 1.0))
         lora_strategy = lora_spec.get("strategy") or strategy
         lora_manifest = read_safetensors_manifest(lora_path)
+        if comfy_keys is not None:
+            effective = global_strength * lora_strength
+            if effective == 0:  # ComfyUI's loader returns early, so set_weight is skipped too
+                yield _log(f"LoRA: {os.path.basename(lora_path)} | strength 0, not applied\n")
+                continue
+            with safe_open(lora_path, framework="pt", device="cpu") as lf:
+                adapter_gauge = (lf.metadata() or {}).get('adaln_coordinate_table_sha256')
+            if adapter_gauge and adapter_gauge != base_gauge:
+                raise ValueError("adapter gauge does not match base coordinate table")
+            patches, mismatched, text_stems, unused, configs = comfy_stack.plan_lora(
+                lora_manifest, comfy_keys, base_manifest)
+            yield _log(f"LoRA: {os.path.basename(lora_path)} | strength={effective:g} | layers={lora_strategy} | patches={len(patches)}\n")
+            if base_gauge and not adapter_gauge and any("adaln_proj" in p["target_key"] for p in patches):
+                yield _log("WARNING: this LoRA changes AdaLN on a pruned H3 base but does not say which pruned table it was "
+                           "made for. ComfyUI applies it anyway, so it is baked; test the result.\n")
+            if text_stems:
+                yield _log(f"WARNING: {len(text_stems)} text-encoder patches are not part of this checkpoint. "
+                           "To match ComfyUI, keep loading this LoRA on the CLIP model.\n")
+            for name, key, detail in mismatched:
+                reports.append(_report(name, key, "shape_mismatch", lora_path, detail=detail))
+            for name in unused:
+                reports.append(_report(name, None, "unmatched", lora_path, detail="ComfyUI does not load this key"))
+            unmatched += len(mismatched) + len(unused)
+            lora_gate.append({"lora": os.path.basename(lora_path), "pairs": len(patches) + len(mismatched) + len(unused),
+                              "unmatched": len(mismatched) + len(unused)})
+            for patch in patches:
+                target_key = patch["target_key"]
+                category = classify_key(target_key)
+                mult = comfy_stack.layer_filter(architecture, lora_strategy, target_key, classify_key, strat_mult)
+                if protect_token_refiner and is_token_refiner_key(target_key, architecture):
+                    token_refiner_skipped += 1
+                    reports.append(_report(patch["name"], target_key, "skipped_token_refiner", lora_path))
+                elif mult == 0.0:
+                    strategy_skipped += 1
+                    reports.append(_report(patch["name"], target_key, "skipped_strategy", lora_path,
+                                           category=category, strategy=lora_strategy, mult=mult))
+                else:
+                    matched_ops.append(dict(patch, lora_path=lora_path, strategy=lora_strategy, category=category,
+                                            scale=effective * mult, row_span=patch["span"]))
+                    reports.append(_report(patch["name"], target_key, "matched", lora_path, category=category,
+                                           strategy=lora_strategy, scale=effective * mult, kind=patch["type"]))
+            prefix = comfy_stack.unet_prefix(base_manifest)
+            for name, source in configs.items():
+                key = prefix + name[len("diffusion_model."):]
+                if any(k.startswith(key[:-len("comfy_attention.config")]) for k in base_keys):
+                    extra_tensors[key] = (lora_path, source)
+            continue
         pairs = discover_lora_pairs(lora_manifest)
         diff_patches = discover_diff_patches(lora_manifest)
         gate = {"lora": os.path.basename(lora_path), "pairs": len(pairs) + len(diff_patches), "unmatched": 0}
         if gate["pairs"] == 0 and lora_manifest:
             yield _log(f"WARNING: {os.path.basename(lora_path)}: no LoRA/LoKr/.diff pairs detected in "
                        f"{len(lora_manifest)} tensors — this file contributes nothing to the merge.\n")
+        ignored = [k for k in lora_manifest if k.endswith((".dora_scale", ".set_weight", ".lora_mid.weight", ".w_norm", ".b_norm"))
+                   or ".hada_" in k]
+        if ignored:
+            yield _log(f"WARNING: {os.path.basename(lora_path)}: {len(ignored)} DoRA/LoHa/norm tensors are ignored by "
+                       f"{merge_algorithm} merging (e.g. {ignored[0]}). Use the ComfyUI mode for this LoRA.\n")
         fanin_pending: List[Tuple[Any, Tuple[str, Tuple[int, int]]]] = []
-        if merge_algorithm == "graviton":
-            from core.graviton_adapter import validate_pairs
-            validate_pairs(pairs)
-        if turbo_complete or merge_algorithm == "graviton":
+        if turbo_complete:
             accounted = {key for pair in pairs for key in
                          (pair.down_key, pair.up_key, pair.alpha_key) if key}
             accounted.update(dp.diff_key for dp in diff_patches)
             for key in sorted(set(lora_manifest) - accounted):
-                if merge_algorithm == "graviton":
-                    raise ValueError(f"GRAVITON unsupported/unhandled input tensor: {key}")
                 unmatched += 1
                 reports.append(_report(key, None, 'unhandled_source_tensor', lora_path))
         kind_counts: Dict[str, int] = {}
@@ -240,7 +295,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     reports.append(_report(pair.base_name, target_key, "shape_mismatch", lora_path, base_shape=base_shape, delta_shape=delta_shape))
                     continue
                 category = classify_key(target_key)
-                raw_mult = 1.0 if turbo_complete else strat_mult(lora_strategy, category)
+                raw_mult = 1.0 if turbo_complete or is_moss_turbo_key(target_key) else strat_mult(lora_strategy, category)
                 scale = global_strength * lora_strength * raw_mult
                 if raw_mult == 0.0:
                     # Strategy explicitly excluded this tensor — report as skipped, not matched.
@@ -317,6 +372,19 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     raise ValueError("table-changing patches cannot be baked as reusable adapters")
                 dp_candidates = [c for c in dp.target_candidates if c in base_keys]
                 if len(dp_candidates) == 0:
+                    # Bias-less architecture variant (e.g. LTX-2.5 ff_bias=False
+                    # vs LTX-2.3 ff biases): the sibling .weight target exists
+                    # but the base has no bias to patch. Skip with a report
+                    # instead of failing the whole bake — this is version
+                    # skew, not a bad adapter.
+                    if dp.target_kind == "bias" and any(
+                        c[:-len(".bias")] + ".weight" in base_keys
+                        for c in dp.target_candidates if c.endswith(".bias")
+                    ):
+                        skipped += 1
+                        reports.append(_report(dp.diff_key, None, "skipped_missing_bias", lora_path,
+                                               detail="base checkpoint has no bias for this target (bias-less variant)"))
+                        continue
                     unmatched += 1
                     gate["unmatched"] += 1
                     reports.append(_report(dp.diff_key, None, "unmatched_diff", lora_path))
@@ -367,6 +435,11 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             yield _log(f"WARNING: {stat['lora']}: {stat['unmatched']}/{stat['pairs']} adapter pairs did not match "
                        f"the base checkpoint ({ratio:.0%}); the baked result will be missing those contributions.\n")
         if ratio >= 0.5 and not allow_partial:
+            if comfy_keys is not None:
+                raise ValueError(
+                    f"{stat['lora']}: ComfyUI would not load {stat['unmatched']} of {stat['pairs']} layers of this LoRA "
+                    "(unknown names or wrong shapes), so it is not baked. Check the architecture, run the file through "
+                    "'Normalize LoRA' first, or enable 'Allow partial LoRA matches'.")
             raise ValueError(
                 f"{stat['lora']}: {stat['unmatched']} of {stat['pairs']} adapter pairs are unmatched "
                 f"({ratio:.0%} of this LoRA would be silently dropped). Verify the architecture selection and "
@@ -398,9 +471,13 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         else:
             yield _log(f"Skipping unchain: {unchain_target} not found in base checkpoint\n")
 
-    if merge_algorithm == "graviton" and (unmatched or ambiguous):
-        raise ValueError("GRAVITON incompatible/unmatched adapter targets: " + json.dumps(
-            [r for r in reports if r["status"].startswith(("unmatched", "ambiguous", "shape_mismatch"))]))
+    if moss_turbo:
+        applied = [op for op in matched_ops if is_moss_turbo_key(op["target_key"])]
+        sources = sorted({os.path.basename(op["lora_path"]) for op in applied})
+        yield _log(f"MOSS Turbo complete: {len(applied)} timestep-conditioning updates from "
+                   f"{', '.join(sources) or 'no adapter'}\n")
+        if not applied:
+            yield _log("WARNING: MOSS Turbo complete is ON but no adapter carries timestep-conditioning layers.\n")
     if turbo_complete:
         omissions = [r for r in reports if r['status'] not in {'matched', 'matched_diff', 'skipped_token_refiner'}]
         if strict and omissions:
@@ -432,6 +509,8 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 lora_stats[ln]["skipped_decomposed"] += 1
             elif st == "skipped_duplicate_fanin":
                 lora_stats[ln]["skipped_duplicate_fanin"] += 1
+            elif st == "skipped_missing_bias":
+                lora_stats[ln]["skipped_missing_bias"] = lora_stats[ln].get("skipped_missing_bias", 0) + 1
             else:
                 lora_stats[ln]["unmatched"] += 1
                 unmatched_by_lora[ln].append(rpt["base_name"])
@@ -439,7 +518,8 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         summary = {}
         for ln, st in lora_stats.items():
             total_skipped = (st["skipped_preserve"] + st["skipped_strategy"] + st["skipped_decomposed"]
-                             + st["skipped_token_refiner"] + st["skipped_duplicate_fanin"])
+                             + st["skipped_token_refiner"] + st["skipped_duplicate_fanin"]
+                             + st.get("skipped_missing_bias", 0))
             summary[ln] = {
                 "matched": st["matched"],
                 "skipped": total_skipped,
@@ -449,6 +529,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     "strategy": st["skipped_strategy"],
                     "decomposed": st["skipped_decomposed"],
                     "duplicate_fanin": st["skipped_duplicate_fanin"],
+                    "missing_bias": st.get("skipped_missing_bias", 0),
                 },
                 "unmatched": st["unmatched"],
                 "categories": dict(st["categories"]),
@@ -474,12 +555,14 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         yield {"type": "done", "status": "dry-run complete"}
         return
 
-    if not matched_ops:
+    if extra_tensors:
+        yield _log(f"Attention settings carried by the LoRAs are stored in the checkpoint: {len(extra_tensors)} tensors\n")
+    if not matched_ops and not extra_tensors:
         yield _log("No matching LoRA tensors to merge; no output written.\n")
         yield {"type": "done", "status": "no matches"}
         return
 
-    output_path = destination(dict(payload, output_path=output_path), 'lora_merged.safetensors',
+    output_path = destination(dict(payload, output_path=output_path), derived_name(base_path, "merged"),
                               [base_path] + [spec['path'] for spec in loras])
     source_header, source_data_start = read_header(base_path)
     ops_by_target: Dict[str, List[Dict[str, Any]]] = {}
@@ -518,10 +601,13 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     with TensorSpool(output_path) as spool, ExitStack() as stack:
         lora_handles = {
             path: stack.enter_context(safe_open(path, framework="pt", device="cpu"))
-            for path in sorted({op["lora_path"] for op in matched_ops if op["lora_path"] != "__builtin_unchain__"})
+            for path in sorted({op["lora_path"] for op in matched_ops if op["lora_path"] != "__builtin_unchain__"}
+                               | {path for path, _ in extra_tensors.values()})
         }
         with safe_open(base_path, framework="pt", device="cpu") as bf:
             for index, key in enumerate(bf.keys(), 1):
+                if key in extra_tensors:
+                    continue
                 ops = ops_by_target.get(key)
                 if not ops:
                     spool.copy(key, base_path, source_header[key], source_data_start)
@@ -535,7 +621,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 base = bf.get_tensor(key)
                 tensor, used_device, fallback_reason = _merge_target_with_policy(
                     base, ops, lora_handles, adaptive, merge_device, cuda_device, vram_headroom_mb,
-                    merge_algorithm, consensus_settings,
+                    merge_algorithm,
                 )
                 merge_summary["applied_ops"] += len(ops)
                 if _tensor_was_altered(base, tensor):
@@ -556,6 +642,8 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                         f"({index * 100 // total_tensors}%) · {merge_summary['altered_targets']}/"
                         f"{merge_summary['target_tensors']} targets altered"
                     )
+        for key, (path, source) in extra_tensors.items():
+            spool.tensor(key, lora_handles[path].get_tensor(source))
         recipe_text = _write_recipe(output_path, payload, loras, strategy,
                                     global_strength, adaptive, matched_ops,
                                     skipped, unmatched, ambiguous, device_summary, merge_summary,
@@ -600,7 +688,7 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
 
 def _default_output_path(payload: Dict[str, Any]) -> str:
     output_dir = payload.get("output_dir") or payload.get("models_dir") or os.path.dirname(payload["base_path"])
-    output_name = payload.get("output_name") or "ltx23_lora_merged.safetensors"
+    output_name = payload.get("output_name") or derived_name(payload["base_path"], "merged")
     if not output_name.endswith(".safetensors"):
         output_name += ".safetensors"
     return os.path.join(output_dir, output_name)
@@ -703,8 +791,10 @@ def _tensor_was_altered(before: torch.Tensor, after: torch.Tensor) -> bool:
 
 def _normalize_merge_algorithm(value: str | None) -> str:
     algorithm = (value or "additive").strip().lower()
-    if algorithm not in {"additive", "consensus", "graviton"}:
-        raise ValueError(f"merge_algorithm must be additive, consensus, or graviton; got {value!r}")
+    if algorithm == "graviton":
+        raise ValueError("GRAVITON was removed from LoRA merging because it gave the same result as additive; use additive or comfyui")
+    if algorithm not in {"comfyui", "additive", "consensus"}:
+        raise ValueError(f"merge_algorithm must be comfyui, additive, or consensus; got {value!r}")
     return algorithm
 
 
@@ -827,7 +917,7 @@ def _delta_for_op(op: Dict[str, Any], down: torch.Tensor, up: torch.Tensor,
                   target_shape: Tuple[int, ...], kind: str = "lora") -> torch.Tensor:
     """Compute a scaled-patch delta: for fused-QKV fan-in ops the (small)
     up factor is zero-padded to the fused row count so every merge path
-    (CPU/CUDA/consensus/graviton) keeps using the plain full-shape math."""
+    (CPU/CUDA/consensus) keeps using the plain full-shape math."""
     span = op.get("row_span")
     if span and (up.shape[0], down.shape[1]) != tuple(target_shape[:2]):
         padded = torch.zeros(target_shape[0], up.shape[1], dtype=up.dtype, device=up.device)
@@ -854,20 +944,19 @@ def _compute_delta(down: torch.Tensor, up: torch.Tensor, target_shape: Tuple[int
 
 def _merge_target_cpu(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handles: Dict[str, Any], adaptive: bool) -> torch.Tensor:
     original_dtype = base.dtype
-    merged = base
+    # Round to the checkpoint dtype once at the end; rounding per LoRA accumulates error.
+    merged = base.to(torch.float32, copy=True)
     for op in ops:
         if op.get("is_builtin_unchain"):
             # Built-in Krea 2 unchain: multiply positions 8–10 by (1 + scale)
             # Equivalent to adding a diff equal to the base value * scale
-            merged = merged.to(torch.float32).clone()
             for pos in [8, 9, 10]:
                 merged[0, pos] = merged[0, pos] * (1 + op["scale"])
-            merged = merged.to(original_dtype)
         elif op.get("is_diff"):
             # Direct additive delta (ComfyUI .diff format) — no matrix multiply, no adaptive
             lf = lora_handles[op["lora_path"]]
             diff = lf.get_tensor(op["diff_key"]).to(torch.float32)
-            merged = (merged.to(torch.float32) + diff * op["scale"]).to(original_dtype)
+            merged = merged + diff * op["scale"]
         else:
             lf = lora_handles[op["lora_path"]]
             down = lf.get_tensor(op["down_key"]).to(torch.float32)
@@ -877,8 +966,8 @@ def _merge_target_cpu(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handle
             scale = op["scale"] * _alpha_scale(lf, op["alpha_key"], op["rank"], kind)
             if adaptive:
                 scale *= _adaptive_multiplier(merged, delta)
-            merged = (merged.to(torch.float32) + delta * scale).to(original_dtype)
-    return merged
+            merged = merged + delta * scale
+    return merged.to(original_dtype)
 
 
 def _merge_target_cuda(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handles: Dict[str, Any], adaptive: bool, device: str) -> torch.Tensor:
@@ -925,7 +1014,7 @@ def _materialize_effective_delta(op: Dict[str, Any], lora_handles: Dict[str, Any
     return delta * op["scale"] * _alpha_scale(lf, op["alpha_key"], op["rank"], kind)
 
 
-def _merge_target_consensus(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handles: Dict[str, Any], settings: Any, device: str) -> torch.Tensor:
+def _merge_target_consensus(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handles: Dict[str, Any], device: str) -> torch.Tensor:
     from core.consensus_merge import factor_delta_rows
     original_dtype = base.dtype
     shape = tuple(base.shape)
@@ -952,19 +1041,19 @@ def _merge_target_consensus(base: torch.Tensor, ops: List[Dict[str, Any]], lora_
                     delta = factor_delta_rows(handle, op['down_key'], op['up_key'], start, end, kind, device)
                 delta *= op['scale'] * _alpha_scale(handle, op['alpha_key'], op['rank'], kind)
             deltas.append(delta.reshape(end-start, -1))
-        merged_delta = deltas[0] if len(deltas) == 1 else merge_consensus_rows(torch.stack(deltas), settings)
+        merged_delta = deltas[0] if len(deltas) == 1 else merge_consensus_rows(torch.stack(deltas))
         result[start:end] = (base[start:end].to(device=device, dtype=torch.float32) +
                             merged_delta.reshape(base[start:end].shape)).to(device='cpu', dtype=original_dtype)
     return result
 
 
-def _merge_target_with_policy(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handles: Dict[str, Any], adaptive: bool, policy: str, device: str, headroom_mb: int, algorithm: str = "additive", consensus_settings: Any = None) -> Tuple[torch.Tensor, str, str | None]:
+def _merge_target_with_policy(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handles: Dict[str, Any], adaptive: bool, policy: str, device: str, headroom_mb: int, algorithm: str = "additive") -> Tuple[torch.Tensor, str, str | None]:
     def merge_on(target_device: str) -> torch.Tensor:
-        if algorithm == "graviton":
-            from core.graviton_adapter import bake_target
-            return bake_target(base, ops, lora_handles, target_device)
+        if algorithm == "comfyui":
+            from core.comfy_stack import apply_stack
+            return apply_stack(base, ops, lora_handles, target_device)
         if algorithm == "consensus":
-            return _merge_target_consensus(base, ops, lora_handles, consensus_settings, target_device)
+            return _merge_target_consensus(base, ops, lora_handles, target_device)
         if target_device == "cpu":
             return _merge_target_cpu(base, ops, lora_handles, adaptive)
         return _merge_target_cuda(base, ops, lora_handles, adaptive, target_device)
@@ -976,6 +1065,9 @@ def _merge_target_with_policy(base: torch.Tensor, ops: List[Dict[str, Any]], lor
 
     estimated = 0
     for op in ops:
+        if algorithm == "comfyui":  # weight, delta and DoRA scratch; factors are small beside them
+            estimated = base.numel() * 4 * 6
+            break
         if op.get("is_diff"):
             diff_bytes = base.numel() * 4
             estimated = estimated + diff_bytes if algorithm == "consensus" else max(estimated, diff_bytes)
@@ -985,9 +1077,6 @@ def _merge_target_with_policy(base: torch.Tensor, ops: List[Dict[str, Any]], lor
         up_shape = tuple(lf.get_slice(op["up_key"]).get_shape())
         estimate = _estimate_lora_merge_peak_bytes(tuple(base.shape), down_shape, up_shape)
         estimated = estimated + estimate if algorithm == "consensus" else max(estimated, estimate)
-    if algorithm == "graviton":
-        # Smaller-Gram eigh plus dense delta/overlay and polar intermediates.
-        estimated += base.numel() * 4 * 32
     if not _has_cuda_headroom(device, estimated, headroom_mb):
         return merge_on("cpu"), "cpu", "insufficient_vram"
 
@@ -1041,7 +1130,7 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
     """Write a human-readable merge recipe .txt next to the checkpoint."""
     import datetime
 
-    recipe_path = output_path.rsplit(".", 1)[0] + ".txt"
+    recipe_path = recipe_path_for(output_path)
     base_path = payload.get("base_path", "unknown")
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1061,7 +1150,6 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
         f"Architecture:      {architecture}",
         f"Default strategy:  {strategy}",
         f"Merge algorithm:   {_normalize_merge_algorithm(payload.get('merge_algorithm'))}",
-        f"Consensus preset:  {resolve_consensus_preset(payload.get('consensus_preset'), architecture).name}",
         f"Global strength:   {global_strength}",
         f"Adaptive scaling:  {'yes' if adaptive else 'no'}",
         f"Dry run first:     {'yes' if dry_run else 'no'}",
@@ -1070,6 +1158,7 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
         f"Krea2 unchain:     {'yes' if krea2_unchain else 'no'}",
         f"Protect Token Refiner: {'yes' if payload.get('protect_token_refiner', False) else 'no'}",
         f"H3 Turbo complete: {'yes' if payload.get('h3_turbo_complete', False) else 'no'}",
+        f"MOSS Turbo complete: {'yes' if payload.get('moss_turbo_complete', False) else 'no'}",
         f"Preserve loader metadata: {'yes' if payload.get('preserve_loader_metadata', True) else 'no'}",
         "",
         "-" * 64,
@@ -1139,9 +1228,6 @@ def _write_recipe(output_path: str, payload: Dict[str, Any],
         "=" * 64,
     ])
 
-    if payload.get('merge_algorithm') == 'graviton':
-        from core.graviton_adapter import BAKE_SEMANTICS
-        lines.append(BAKE_SEMANTICS)
     if payload.get('_h3_turbo_audit'):
         lines.extend(['H3 Turbo source audit:', json.dumps(payload['_h3_turbo_audit'], indent=2)])
     text = '\n'.join(lines) + '\n'

@@ -27,13 +27,12 @@ test('compose settings round-trip restores the saved merge algorithm', () => {
   );
   const elements = {
     'compose-merge-algorithm': {value: 'consensus'},
-    'compose-preset': {value: 'balanced'},
     'compose-output-adapter': {value: 'auto'},
     'compose-output-rank': {value: '0'},
     'compose-energy': {value: '0.99'},
     'compose-mismatch': {value: 'error'},
   };
-  const settings = {compose: {mergeAlgorithm: 'additive', preset: 'neutral', outputAdapter: 'lora', outputRank: 128, energy: 1, mismatch: 'skip'}};
+  const settings = {compose: {mergeAlgorithm: 'additive', outputAdapter: 'lora', outputRank: 128, energy: 1, mismatch: 'skip'}};
   const context = {s: settings, $: (id) => elements[id]};
   eval(`(function(){ const s = settings; const $ = context.$; ${loader} })()`);
   assert.equal(elements['compose-merge-algorithm'].value, 'additive',

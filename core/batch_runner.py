@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Dict, Iterable, Iterator, List
 
+from core.output_naming import derived_name
+
 
 def _base_name(path: str) -> str:
     return os.path.basename(str(path).rstrip("/")) or str(path)
@@ -35,11 +37,10 @@ def run_batch(engine: Callable[[Dict[str, Any]], Iterable[Dict[str, Any]]],
         item_payload.pop("input_paths", None)
         item_payload["input_path"] = path
         # Outputs keep the adapter's own name plus a short suffix naming what
-        # was done (…_norm / …_fused), written next to the input. An explicit
+        # was done (…-norm / …-fused), written next to the input. An explicit
         # output_path/output_name in the payload still overrides.
         if not (item_payload.get("output_path") or item_payload.get("output_name")):
-            stem = os.path.splitext(os.path.basename(path))[0]
-            item_payload["output_name"] = f"{stem}_{suffix}.safetensors"
+            item_payload["output_name"] = derived_name(path, suffix)
         yield {"type": "item_start", "data": {
             "index": index, "total": len(inputs), "name": _base_name(path), "path": path}}
         try:

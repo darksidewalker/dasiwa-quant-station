@@ -29,7 +29,7 @@ class PruneTests(unittest.TestCase):
             expected=time_curve([items[k] for k in TIME_KEYS],t)@items['final_layer.adaln_proj.linear.weight'].double().T+items['final_layer.adaln_proj.linear.bias'].double()
             actual=interpolate_table(got['adaln_t_table'],t)@got['final_layer.adaln_proj.linear.weight'].double().T+got['final_layer.adaln_proj.linear.bias'].double()
             torch.testing.assert_close(actual,expected,atol=1e-5,rtol=1e-5)
-            with open(out+'.txt') as f: text=f.read()
+            with open(os.path.splitext(out)[0]+'.txt') as f: text=f.read()
             self.assertIn('basis_values',text)
             self.assertIn('ecosystem_compatible',text)
 
@@ -47,7 +47,7 @@ class PruneTests(unittest.TestCase):
             self.assertTrue(torch.equal(got['adaln_t_table'],target['adaln_t_table']))
             self.assertTrue(torch.equal(got['blocks.0.attn.qkv_proj.weight'],items['blocks.0.attn.qkv_proj.weight']))
             self.assertEqual(got['final_layer.adaln_proj.linear.weight'].dtype,torch.bfloat16)
-            self.assertTrue(os.path.isfile(out+'.txt'))
+            self.assertTrue(os.path.isfile(os.path.splitext(out)[0]+'.txt'))
             with safe_open(out,framework='pt') as h:
                 self.assertIn('adaln_coordinate_table_sha256',h.metadata())
             with self.assertRaises(FileExistsError): list(run_h3_prune(dict(base_path=a,reference_path=b,output_path=out)))

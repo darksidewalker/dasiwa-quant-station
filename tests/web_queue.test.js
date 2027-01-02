@@ -62,7 +62,7 @@ test('normalizer batch labels count adapters, bake labels list adapters', () => 
   const c = apiContext(false);
   assert.match(c.queueLabel('lora-normalize', {input_paths: ['/a.safetensors', '/b.safetensors']}), /Normalize 2 adapter\(s\)/);
   assert.match(c.queueLabel('moss-lora-convert', {input_path: '/x/y.safetensors'}), /MOSS\u2192fused 1 adapter\(s\)/);
-  assert.match(c.queueLabel('lora-merge', {loras: [1, 2], model_name: 'Baked'}), /Bake 2 adapter\(s\) \u2192 Baked/);
+  assert.match(c.queueLabel('lora-merge', {loras: [1, 2], output_name: 'Baked'}), /Bake 2 adapter\(s\) \u2192 Baked/);
   assert.match(c.queueLabel('lora-extract', {base_path: '/m/base.safetensors', model_name: 'New', recipe: 'generic'}), /Extract \(generic\) base\.safetensors \u2192 New/);
 });
 

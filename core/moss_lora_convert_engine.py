@@ -26,10 +26,15 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from core.safetensors_stream import destination, name_suffix
+from core.output_naming import derived_name
+from core.safetensors_stream import destination
 from utils.lora_inspector import discover_lora_pairs, read_safetensors_manifest
 
 _MOSS_TARGET = re.compile(r"^layers\.\d+\.proj\.(qkv|q|k|v|o|ffn_up_gate|ffn_down)$")
+# Optional text conditioning path (keep_text_part): the text_embedder refiner,
+# same fused-qkv layout as the DiT layers.
+_MOSS_TEXT_TARGET = re.compile(
+    r"^text_embedder\.(proj|blocks\.\d+\.(qkv|q|k|v|proj|ffn_up|ffn_gate|ffn_down))$")
 _QKV_SLOTS = {"q": 0, "k": 1, "v": 2}
 
 
@@ -41,13 +46,13 @@ def _status(status: str) -> Dict[str, str]:
     return {"type": "status", "status": status}
 
 
-def _canonical_name(pair) -> str:
-    """Collapse every naming flavor to `layers.N.proj.X` (no .weight)."""
+def _canonical_name(pair, target=_MOSS_TARGET) -> str:
+    """Collapse every naming flavor to the native module name (no .weight)."""
     for cand in pair.target_candidates:
         value = cand[: -len(".weight")] if cand.endswith(".weight") else cand
         if value.startswith("diffusion_model."):
             value = value[len("diffusion_model."):]
-        if _MOSS_TARGET.match(value):
+        if target.match(value):
             return value
     return ""
 
@@ -87,6 +92,7 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     if svd_energy is not None and not 0.0 < svd_energy <= 1.0:
         raise ValueError("svd_energy must be in (0, 1]")
     max_rank = int(payload.get("svd_max_rank") or 0)
+    keep_text = bool(payload.get("keep_text_part", False))
 
     manifest = read_safetensors_manifest(input_path)
     if not manifest:
@@ -97,11 +103,18 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
 
     groups: Dict[str, List[Tuple[str, Any]]] = {}
     unknown: List[str] = []
+    text_dropped = 0
     for pair in pairs:
         if pair.kind != "lora":
             unknown.append(pair.base_name)
             continue
         name = _canonical_name(pair)
+        if not name:
+            text_name = _canonical_name(pair, _MOSS_TEXT_TARGET)
+            if text_name and not keep_text:
+                text_dropped += 1
+                continue
+            name = text_name
         if not name:
             unknown.append(pair.base_name)
             continue
@@ -116,6 +129,10 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         yield _log(f"WARNING: keys kept out of the fused standard (not recognized MOSS LoRA pairs): "
                    f"{len(unknown)} — e.g. {unknown[:5]}\n")
 
+    if text_dropped:
+        yield _log(f"Text part left out: {text_dropped} text_embedder pairs. Styles normally do not need it; "
+                   "turn on 'Keep text part' if the result reacts too little to the prompt or trigger words.\n")
+
     fused_layers = sorted(n for n in groups if n.endswith(".qkv"))
     other_layers = sorted(n for n in groups if not n.endswith(".qkv"))
     stacked = sum(1 for n in fused_layers if len(groups[n]) > 1)
@@ -125,6 +142,7 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     yield _log(f"MOSS LoRA convert init\nInput: {input_path}\nPairs: {len(pairs)}\n"
                f"Fused-QKV layers: {len(fused_layers)} (stacked from split pairs: {stacked})\n"
                f"Other layers passed through: {len(other_layers)}\n"
+               f"Text part (text_embedder): {'kept' if keep_text else 'left out'}\n"
                f"SVD re-rank: {'energy ' + format(svd_energy, '.3f') if svd_energy else 'off (exact stacking)'}\n"
                + ("NOTE: files carrying BOTH a direct .qkv pair and split q/k/v pairs for the same "
                   "layer keep the direct pair and drop the split duplicates (same rule as checkpoint baking).\n"
@@ -194,7 +212,7 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         yield {"type": "done", "status": "no matches"}
         return
 
-    output_path = destination(dict(payload, output_path=output_path), name_suffix(input_path, 'fused'), [input_path])
+    output_path = destination(dict(payload, output_path=output_path), derived_name(input_path, 'fused-text' if keep_text else 'fused'), [input_path])
     save_file(out_tensors, output_path, metadata={
         "moss_lora_convert": json.dumps({
             "source": os.path.basename(input_path),
@@ -202,6 +220,7 @@ def run_moss_lora_convert(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             "stacked": stacked,
             "duplicates_dropped": duplicates,
             "layers": len(out_tensors) // 2,
+            "text_part": keep_text,
         })
     })
     yield _log(f"Wrote fused-format MOSS LoRA: {output_path}\n")

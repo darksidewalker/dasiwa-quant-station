@@ -75,7 +75,7 @@ Bake into an original floating checkpoint before quantizing when checkpoint baki
 
 Gauge validation and SVD stay on CPU in double precision where needed. Pruning and conversion project bounded row chunks on the selected CUDA device when headroom permits; unavailable CUDA or allocation failure falls back to CPU and is counted in the recipe. Untouched checkpoint tensors are byte-copied, and output tensors are spooled instead of retaining a complete checkpoint dictionary. Exact SVD still requires a layer-sized matrix and workspace.
 
-Recipes are stored beside the artifact as `output.safetensors.txt` and restore the effective workflow settings and paths. Cancellation cleanup applies to Go-owned jobs. An externally SIGKILLed standalone Python invocation cannot run its context-manager cleanup.
+Recipes are stored beside the artifact as `output.txt` and restore the effective workflow settings and paths. Cancellation cleanup applies to Go-owned jobs. An externally SIGKILLed standalone Python invocation cannot run its context-manager cleanup.
 
 Unsupported adapter tensors, inconsistent shapes, conflicting coordinates and nonfinite updates are errors or explicit omissions, never evidence of a complete Turbo application. Standalone conditioning-bridge weights are not automatically LoRA deltas. Quantization Error-Correction LoRA remains unexposed until runtime-coordinate consumption is verified.
 

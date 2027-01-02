@@ -70,6 +70,7 @@ function currentSettings() {
     mode: state.workflowMode,
     architecture: state.architecture,
     strategy: state.strategy,
+    mergeMethods: 2, // marks settings saved after "Same as ComfyUI" became the default
     formats: [...state.formats],
     sourcePath: state.sourcePath,
     outputDir: state.outputDir || "",
@@ -87,18 +88,17 @@ function currentSettings() {
       cudaDevice: $("lora-cuda-device").value,
       vramHeadroom: $("lora-vram-headroom").value,
       mergeAlgorithm: $("lora-merge-algorithm").value,
-      consensusPreset: $("lora-consensus-preset").value,
       adaptive: $("lora-adaptive").checked,
       strict: $("lora-strict").checked,
       allowPartial: $("lora-allow-partial").checked,
       krea2Unchain: $("krea2-unchain").checked,
       h3TurboComplete: $("h3-turbo-complete").checked,
+      mossTurboComplete: $("moss-turbo-complete").checked,
       protectTokenRefiner: $("protect-token-refiner").checked,
       rows: state.loras.map((lora) => ({...lora})),
     },
     compose: {
       mergeAlgorithm: $("compose-merge-algorithm").value,
-      preset: $("compose-preset").value,
       outputAdapter: $("compose-output-adapter").value,
       outputRank: $("compose-output-rank").value,
       energy: $("compose-energy").value,
@@ -127,6 +127,7 @@ function currentSettings() {
       energy: $("norm-energy").value,
       maxRank: $("norm-max-rank").value,
       diffEnergy: $("norm-diff-energy").value,
+      keepText: $("norm-keep-text").checked,
     },
     extract: {
       outputPath: state.extractOutputPath || "",
@@ -209,19 +210,23 @@ function loadSettings() {
   $("norm-energy").value = normalize.energy ?? 0;
   $("norm-max-rank").value = normalize.maxRank ?? 0;
   $("norm-diff-energy").value = normalize.diffEnergy ?? 0;
+  $("norm-keep-text").checked = Boolean(normalize.keepText);
   if (typeof renderNormList === "function") renderNormList();
   const lora = s.lora || {};
   $("lora-global-strength").value = lora.globalStrength ?? s.loraGlobalStrength ?? 1;
   $("lora-merge-device").value = lora.mergeDevice || s.loraMergeDevice || "auto";
   $("lora-cuda-device").value = lora.cudaDevice || s.loraCudaDevice || "cuda:0";
   $("lora-vram-headroom").value = lora.vramHeadroom ?? s.loraVramHeadroom ?? 1024;
-  $("lora-merge-algorithm").value = lora.mergeAlgorithm || "additive";
-  $("lora-consensus-preset").value = lora.consensusPreset || "balanced";
+  // One-time move from the old default, which was never identical to ComfyUI.
+  const oldBakeDefault = !s.mergeMethods && (lora.mergeAlgorithm || "additive") === "additive" && !(lora.adaptive ?? s.loraAdaptive);
+  $("lora-merge-algorithm").value = oldBakeDefault ? "comfyui" : lora.mergeAlgorithm === "graviton" ? "additive" : lora.mergeAlgorithm || "comfyui"; // GRAVITON equaled Additive for LoRAs
+  if (oldBakeDefault && lora.mergeAlgorithm) log("LoRA Merge now defaults to \"Same as ComfyUI\". Choose Additive for the previous behavior.\n");
   $("lora-adaptive").checked = lora.adaptive ?? s.loraAdaptive ?? false;
   $("lora-strict").checked = lora.strict ?? s.loraStrict ?? true;
   $("lora-allow-partial").checked = lora.allowPartial ?? s.loraAllowPartial ?? false;
   $("krea2-unchain").checked = lora.krea2Unchain ?? s.krea2Unchain ?? false;
   $("h3-turbo-complete").checked = lora.h3TurboComplete ?? false;
+  $("moss-turbo-complete").checked = lora.mossTurboComplete ?? false;
   $("protect-token-refiner").checked = lora.protectTokenRefiner ?? false;
   const rows = lora.rows || s.loras;
   if (Array.isArray(rows)) {
@@ -234,8 +239,9 @@ function loadSettings() {
   }
 
   const compose = s.compose || {};
-  $("compose-merge-algorithm").value = compose.mergeAlgorithm || "consensus";
-  $("compose-preset").value = compose.preset || "balanced";
+  const oldComposeDefault = !s.mergeMethods && (compose.mergeAlgorithm || "consensus") === "consensus";
+  $("compose-merge-algorithm").value = oldComposeDefault ? "comfyui" : compose.mergeAlgorithm === "graviton" ? "additive" : compose.mergeAlgorithm || "comfyui";
+  if (oldComposeDefault && compose.mergeAlgorithm) log("Merge LoRAs now defaults to \"Same as ComfyUI\". Choose Consensus for the previous behavior.\n");
   $("compose-output-adapter").value = compose.outputAdapter || "auto";
   $("compose-output-rank").value = compose.outputRank ?? 0;
   $("compose-energy").value = compose.energy ?? 0.99;
@@ -405,21 +411,18 @@ function baseName(path) {
   return String(path || "").split("/").filter(Boolean).pop() || String(path || "");
 }
 
-function stemName(path) {
-  return baseName(path).replace(/\.safetensors$/i, "");
-}
-
 function queueLabel(mode, body) {
+  const name = body.output_name || body.model_name;
   switch (mode) {
     case "quantize": return `Quantize ${body.model_name} (${(body.formats || []).join(", ")})`;
-    case "lora-merge": return `Bake ${body.loras.length} adapter(s) → ${body.model_name}`;
-    case "lora-compose": return `Compose ${body.loras.length} adapters → ${body.model_name}`;
-    case "lora-extract": return `Extract (${body.recipe}) ${baseName(body.base_path)} → ${body.model_name || `${stemName(body.merged_path)}_extract`}`;
+    case "lora-merge": return `Bake ${body.loras.length} adapter(s) → ${name}`;
+    case "lora-compose": return `Compose ${body.loras.length} adapters → ${name}`;
+    case "lora-extract": return `Extract (${body.recipe}) ${baseName(body.base_path)} → ${name || QuantStationUI.derivedStem(body.merged_path, "extract")}`;
     case "lora-normalize": return `Normalize ${(body.input_paths || [body.input_path]).length} adapter(s)`;
     case "moss-lora-convert": return `MOSS→fused ${(body.input_paths || [body.input_path]).length} adapter(s)`;
-    case "model-merge": return `Model merge → ${body.model_name}`;
-    case "h3-prune": return `H3 prune → ${body.model_name || `${stemName(body.base_path)}_pruned`}`;
-    case "h3-adapter-convert": return `H3 adapter convert → ${body.model_name || `${stemName(body.adapter_path)}_gauge`}`;
+    case "model-merge": return `Model merge → ${name}`;
+    case "h3-prune": return `H3 prune → ${name || QuantStationUI.derivedStem(body.base_path, "pruned")}`;
+    case "h3-adapter-convert": return `H3 adapter convert → ${name || QuantStationUI.derivedStem(body.adapter_path, "gauge")}`;
     case "h3-diffusers-lora": return `Diffusers→H3 ${baseName(body.adapter_path)}`;
     default: return mode;
   }
@@ -725,14 +728,33 @@ function formatTitle(value) {
 function updateArchDependentUI() {
   applyArchFormatFilter();
   $("protect-token-refiner-label").style.display = ["MiniMax H3", "Krea 2"].includes(state.architecture) ? "" : "none";
-  const unchainLabel = $("krea2-unchain-label");
-  if (unchainLabel) {
-    unchainLabel.style.display = state.architecture === "Krea 2" ? "" : "none";
-  }
-  if ($("compose-preset")) $("compose-preset").value = state.architecture === "MiniMax H3" ? "balanced" : "conservative";
-  if ($("lora-consensus-preset")) $("lora-consensus-preset").value = state.architecture === "MiniMax H3" ? "balanced" : "conservative";
+  updateMergeMethodUI();
   if (state.workflowMode === "model") refreshModelMergeHint();
   updateNormalizeVisibility();
+}
+
+// Show only the options the selected merge method uses, and say what it does.
+function updateMergeMethodUI() {
+  const show = (id, visible) => { const element = $(id); if (element) element.style.display = visible ? "" : "none"; };
+  const arch = state.architecture;
+  const bake = $("lora-merge-algorithm").value;
+  const compose = $("compose-merge-algorithm").value;
+  show("lora-adaptive-label", bake === "additive");
+  show("lora-strict-label", bake !== "comfyui");
+  show("h3-turbo-complete-label", bake === "additive" && arch === "MiniMax H3");
+  show("moss-turbo-complete-label", bake !== "comfyui" && arch === "MOSS Image");
+  const unchain = arch === "Krea 2" && ["comfyui", "additive"].includes(bake);
+  show("krea2-unchain-label", unchain);
+  for (const id of ["compose-output-adapter-field", "compose-output-rank-field", "compose-energy-field", "compose-output-indicator", "compose-lokr-note"]) show(id, compose !== "comfyui");
+  const loras = state.loras.filter((lora) => lora.enabled && lora.path);
+  const refiner = ["MiniMax H3", "Krea 2"].includes(arch) && $("protect-token-refiner").checked;
+  for (const [id, note] of [
+    ["lora-method-note", QuantStationUI.mergeMethodNote("lora", bake, {loras, protectRefiner: refiner, unchain: unchain && $("krea2-unchain").checked})],
+    ["compose-method-note", QuantStationUI.mergeMethodNote("compose", compose, {loras})],
+  ]) {
+    $(id).textContent = note.text;
+    $(id).classList.toggle("warn", note.warn);
+  }
 }
 
 // --- Model Merge (model-level, not LoRA) ------------------------------------
@@ -1279,7 +1301,6 @@ function wireEvents() {
   $("lora-cuda-device").addEventListener("input", saveSettings);
   $("lora-vram-headroom").addEventListener("input", saveSettings);
   $("lora-merge-algorithm").addEventListener("change", saveSettings);
-  $("lora-consensus-preset").addEventListener("change", saveSettings);
   $("lora-adaptive").addEventListener("change", saveSettings);
   $("lora-strict").addEventListener("change", saveSettings);
   $("lora-allow-partial").addEventListener("change", saveSettings);
@@ -1329,7 +1350,7 @@ function wireEvents() {
   $("mm-rank").addEventListener("change", saveSettings);
   $("mm-strength").addEventListener("change", saveSettings);
   $("mm-dry-run").addEventListener("change", saveSettings);
-  ["compose-merge-algorithm", "compose-preset", "compose-output-adapter", "compose-output-rank", "compose-energy", "compose-mismatch"]
+  ["compose-merge-algorithm", "compose-output-adapter", "compose-output-rank", "compose-energy", "compose-mismatch"]
     .forEach((id) => $(id).addEventListener("change", saveSettings));
   $("extract-mode").addEventListener("change", () => {
     updateExtractRecipeVisibility();
@@ -1367,7 +1388,7 @@ function wireEvents() {
   $("h3-fold-mode").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
   $("h3-representation").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
   $("norm-pick-lora").addEventListener("click", () => openBrowser("norm-lora"));
-  ["norm-energy", "norm-max-rank", "norm-diff-energy"].forEach((id) => $(id).addEventListener("change", () => {updateNormalizeVisibility(); saveSettings();}));
+  ["norm-energy", "norm-max-rank", "norm-diff-energy", "norm-keep-text"].forEach((id) => $(id).addEventListener("change", () => {updateNormalizeVisibility(); saveSettings();}));
 
   $("queue-add").addEventListener("click", async () => {
     state.queueCapture = true;
@@ -1411,8 +1432,9 @@ function wireEvents() {
     setPathLabel("h3-target-label", "", "Pick…"); setPathLabel("h3-curve-label", "", "Pick…");
     saveSettings();
   });
-  $("compose-merge-algorithm").addEventListener("change", () => {updateH3Visibility(); saveSettings();});
-  ["h3-turbo-complete", "h3-quant-policy", "quant-verbose", "h3-energy", "h3-max-rank"].forEach((id) => $(id).addEventListener("change", saveSettings));
+  ["compose-merge-algorithm", "lora-merge-algorithm", "protect-token-refiner", "krea2-unchain"]
+    .forEach((id) => $(id).addEventListener("change", updateMergeMethodUI));
+  ["h3-turbo-complete", "moss-turbo-complete", "h3-quant-policy", "quant-verbose", "h3-energy", "h3-max-rank"].forEach((id) => $(id).addEventListener("change", saveSettings));
   $("h3-load-recipe").addEventListener("click", loadRecipe);
   $("start").addEventListener("click", () => { onRunClick(); });
 
@@ -1642,9 +1664,10 @@ async function updateNormalizeVisibility() {
   const note = $("norm-mode-note");
   if (!note || !$("norm-diff-energy-label")) return;
   const moss = state.architecture === "MOSS Image";
+  $("norm-keep-text-label").style.display = moss ? "" : "none";
   if (moss) {
     $("norm-diff-energy-label").style.display = "none";
-    note.textContent = "MOSS Image: split q/k/v LoRAs are stacked into the checkpoint's fused QKV exactly (no approximation). SVD re-rank is optional. Output: the original file name plus _fused next to each input.";
+    note.textContent = "MOSS Image: split q/k/v LoRAs are stacked into the checkpoint's fused QKV exactly (no approximation). SVD re-rank is optional. Keep text part makes the LoRA react more to prompt and trigger words; styles normally do not need it. Output: the original file name plus _fused (_fused_text with the text part) next to each input.";
   } else {
     $("norm-diff-energy-label").style.display = "";
     note.textContent = "Architecture is auto-detected from the adapter when the Architecture field is left unset. Key canonicalization, alpha folding and factorized LoKr materialization are lossless; SVD conversions are opt-in and reported. Output: the original file name plus _norm next to each input.";
@@ -1680,16 +1703,13 @@ function updateH3Visibility() {
   const compute = $("lora-merge-device").closest("fieldset");
   if (pruning || converting) $("shared-compute").appendChild(compute);
   else $("lora-bake-controls").insertBefore(compute, $("lora-bake-controls").firstChild);
-  const turboLabel = $("h3-turbo-complete").closest?.("label");
-  if (turboLabel) turboLabel.style.display = state.architecture === "MiniMax H3" ? "" : "none";
-  $("compose-preset").closest("label").style.display = $("compose-merge-algorithm").value === "consensus" ? "" : "none";
 }
 
 function setWorkflowMode(mode) {
   const workflows = {
     quantize: {title: "Quantize", description: "Reduce checkpoint size and memory usage by converting it to selected safetensors or GGUF formats.", action: "Start Batch", actionHint: "Start quantization for all selected formats"},
     lora: {title: "LoRA Merge", description: "Bake one or more LoRA or LoKr adapters into a base checkpoint to create a merged checkpoint.", action: "Start Merge", actionHint: "Bake the selected adapters into the base checkpoint"},
-    compose: {title: "Merge LoRAs", description: "Combine adapters into a reusable LoRA or LoKr adapter without a base checkpoint, using consensus, additive, or base-free spectral GRAVITON merging.", action: "Merge Adapters", actionHint: "Merge the selected adapters into a reusable adapter"},
+    compose: {title: "Merge LoRAs", description: "Combine several LoRAs into one reusable LoRA file. No base checkpoint needed.", action: "Merge Adapters", actionHint: "Merge the selected adapters into a reusable adapter"},
     extract: {title: "LoRA Extract", description: "Extract a LoRA from the difference between a base and a compatible modified checkpoint; H3 also supports a pruned-target recipe.", action: "Start Extract", actionHint: "Extract an adapter from the selected checkpoint difference"},
     "h3-prune": {title: "H3 Prune", description: "Create a pruned MiniMax H3 checkpoint from a full floating-point base, using compatible reference coordinates or advanced independent SVD.", action: "Start Prune", actionHint: "Prune the full MiniMax H3 checkpoint using the selected fold coordinates"},
     "h3-adapter-convert": {title: "Convert Adapter", description: "Convert a full-width MiniMax H3 adapter for the exact pruned target checkpoint, using its fold coordinates.", action: "Convert Adapter", actionHint: "Convert the full H3 adapter for the selected pruned target"},
@@ -1722,6 +1742,7 @@ function setWorkflowMode(mode) {
   updateExtractRecipeVisibility();
   updateDeltaOptionsVisibility();
   updateH3Visibility();
+  updateMergeMethodUI();
   applyControlVisibility(mode);
   // Show start button in all modes; label changes to match context.
   const startBtn = $("start");
@@ -2013,7 +2034,7 @@ function normalizeDroppedPath(value) {
 }
 
 function defaultLoraStrategy(architecture = state.architecture) {
-  return architecture === "LTX-2.3" ? "All" : "Balanced";
+  return ["LTX-2.3", "LTX-2.5"].includes(architecture) ? "All" : "Balanced";
 }
 
 function selectLora(path) {
@@ -2021,7 +2042,7 @@ function selectLora(path) {
   if (state.pendingLoraSlot >= 0 && state.loras[state.pendingLoraSlot]) {
     state.loras[state.pendingLoraSlot].path = path;
   } else {
-    state.loras.push({path, strength: 0.65, strategy: defaultLoraStrategy(), enabled: true});
+    state.loras.push({path, strength: 1, strategy: defaultLoraStrategy(), enabled: true});
   }
   state.pendingLoraSlot = -1;
   renderLoras();
@@ -2034,7 +2055,7 @@ function addLoraPaths(paths) {
   const added = [];
   paths.forEach((path) => {
     if (!path || existing.has(path)) return;
-    state.loras.push({path, strength: 0.65, strategy: defaultLoraStrategy(), enabled: true});
+    state.loras.push({path, strength: 1, strategy: defaultLoraStrategy(), enabled: true});
     rememberPickerDirectory("lora", path);
     existing.add(path);
     added.push(path);
@@ -2045,6 +2066,7 @@ function addLoraPaths(paths) {
 }
 
 function renderLoras() {
+  updateMergeMethodUI();
   const root = $("lora-list");
   root.textContent = "";
   if (state.loras.length === 0) {
@@ -2057,9 +2079,8 @@ function renderLoras() {
   // LTX mirrors its ComfyUI loader: all weights, video branch, or audio branch.
   const ltxStrategies = ["All", "Video", "Audio"];
   const wan22Strategies = ["Balanced", "Motion", "Visuals"];
-  const krea2Strategies = ["Balanced", "Style", "Content", "Detail"];
-  // H3 is an omni-modal joint video+audio DiT; offer video+audio emphasis presets.
-  const h3Strategies = ["Balanced", "Motion", "Visuals", "Audio"];
+  const krea2Strategies = ["Balanced", "Style", "Content"];
+  const h3Strategies = ["Balanced", "Motion", "Visuals"];
   const mossStrategies = ["Balanced", "Attention", "Feed-forward"];
   const strategies = state.architecture === "Krea 2"
     ? krea2Strategies
@@ -2077,7 +2098,7 @@ function renderLoras() {
     row.innerHTML = `
       <label class="checkline" title="Enable this LoRA for the merge"><input type="checkbox" ${lora.enabled ? "checked" : ""} data-role="enabled"><span>Merge</span></label>
       <button class="ghost lora-pick" type="button" title="Choose a LoRA file">${lora.path ? shortPath(lora.path) : "Choose LoRA"}</button>
-      <select data-role="strategy" title="Merge strategy: how LoRA weights are applied">${strategies.map((s) => `<option value="${s}" ${s === lora.strategy ? "selected" : ""}>${s}</option>`).join("")}</select>
+      <select data-role="strategy" title="Which layers of the model this LoRA may change">${strategies.map((s) => `<option value="${s}" ${s === lora.strategy ? "selected" : ""}>${QuantStationUI.layerLabel(state.architecture, s)}</option>`).join("")}</select>
       <div class="strength-control" title="Per-LoRA strength multiplier (-3..3; negative subtracts the LoRA, 0=none, 1=full)">
         <input data-role="strength-slider" type="range" min="-3" max="3" step="0.05" value="${lora.strength}">
         <input class="strength-num" type="number" min="-3" max="3" step="0.01" value="${formatStrength(lora.strength)}" title="Type a value directly (-3..3)">
@@ -2088,8 +2109,8 @@ function renderLoras() {
       state.pendingLoraSlot = idx;
       openBrowser("lora");
     });
-    row.querySelector('[data-role="enabled"]').addEventListener("change", (ev) => { lora.enabled = ev.target.checked; saveSettings(); });
-    row.querySelector('[data-role="strategy"]').addEventListener("change", (ev) => { lora.strategy = ev.target.value; saveSettings(); });
+    row.querySelector('[data-role="enabled"]').addEventListener("change", (ev) => { lora.enabled = ev.target.checked; updateMergeMethodUI(); saveSettings(); });
+    row.querySelector('[data-role="strategy"]').addEventListener("change", (ev) => { lora.strategy = ev.target.value; updateMergeMethodUI(); saveSettings(); });
     const sliderEl = row.querySelector('[data-role="strength-slider"]');
     const numInput = row.querySelector('.strength-num');
     function syncFromValue(cause) {
@@ -2217,9 +2238,9 @@ async function startLoraMerge() {
     return log(`${shortPath(unsafe.path)} effective strength is too high. Keep per-LoRA × global strength within ±${MAX_EFFECTIVE_LORA_STRENGTH}.\n`);
   }
   if (!dryRun && !$("model-name").value) return log("Enter a Display Name before writing a merged checkpoint.\n");
-  if ($("lora-merge-algorithm").value === "graviton" && ($("lora-adaptive").checked || $("krea2-unchain").checked)) return log("GRAVITON cannot use adaptive scaling or Krea 2 unchain.\n");
-  if ($("lora-merge-algorithm").value === "consensus" && selected.length < 2) return log("Consensus merge requires at least two LoRAs.\n");
-  if ($("lora-merge-algorithm").value === "consensus" && ($("lora-adaptive").checked || $("krea2-unchain").checked)) return log("Consensus merge cannot use adaptive scaling or Krea 2 unchain.\n");
+  // Options a method does not use are hidden; a stale tick must not reach the server.
+  const algorithm = $("lora-merge-algorithm").value;
+  if (algorithm === "consensus" && selected.length < 2) return log("Consensus merge requires at least two LoRAs.\n");
 
   $("start").disabled = true;
   $("stop").disabled = false;
@@ -2245,14 +2266,14 @@ async function startLoraMerge() {
         merge_device: $("lora-merge-device").value,
         cuda_device: $("lora-cuda-device").value || "cuda:0",
         vram_headroom_mb: Number($("lora-vram-headroom").value) || 1024,
-        merge_algorithm: $("lora-merge-algorithm").value,
-        consensus_preset: $("lora-consensus-preset").value,
-        adaptive: $("lora-adaptive").checked,
+        merge_algorithm: algorithm,
+        adaptive: algorithm === "additive" && $("lora-adaptive").checked,
         dry_run: dryRun,
         strict_matching: $("lora-strict").checked,
         allow_partial_unmatched: $("lora-allow-partial").checked,
-        krea2_unchain: $("krea2-unchain").checked,
-        h3_turbo_complete: $("h3-turbo-complete").checked && state.architecture === "MiniMax H3",
+        krea2_unchain: ["comfyui", "additive"].includes(algorithm) && state.architecture === "Krea 2" && $("krea2-unchain").checked,
+        h3_turbo_complete: algorithm === "additive" && $("h3-turbo-complete").checked && state.architecture === "MiniMax H3",
+        moss_turbo_complete: algorithm !== "comfyui" && $("moss-turbo-complete").checked && state.architecture === "MOSS Image",
         protect_token_refiner: $("protect-token-refiner").checked,
         preserve_loader_metadata: $("preserve-loader-metadata").checked,
         watermark: $("watermark").checked,
@@ -2281,7 +2302,7 @@ async function startLoraCompose() {
       loras: selected.map((lora) => ({path: lora.path, strength: Number(lora.strength) || 0, strategy: lora.strategy})),
       architecture: state.architecture, global_strength: 1,
       output_adapter: $("compose-output-adapter").value, output_rank: Number($("compose-output-rank").value) || 0,
-      frobenius_energy: Number($("compose-energy").value) || 0.99, consensus_preset: $("compose-preset").value,
+      frobenius_energy: Number($("compose-energy").value) || 0.99,
       merge_algorithm: $("compose-merge-algorithm").value || "consensus",
       mismatch_mode: $("compose-mismatch").value, merge_device: $("lora-merge-device").value,
       cuda_device: $("lora-cuda-device").value || "cuda:0", vram_headroom_mb: Number($("lora-vram-headroom").value) || 1024,
@@ -2308,7 +2329,7 @@ async function startLoraNormalize() {
   let route;
   if (moss) {
     route = "/api/moss/convert-lora";
-    Object.assign(body, {svd_energy: energy, svd_max_rank: maxRank});
+    Object.assign(body, {svd_energy: energy, svd_max_rank: maxRank, keep_text_part: Boolean($("norm-keep-text").checked)});
   } else {
     route = "/api/lora/normalize";
     Object.assign(body, {architecture: arch, diff_to_lora_energy: diffEnergy, lokr_to_lora_energy: energy});
@@ -2799,6 +2820,15 @@ async function parseRecipeAndApply(recipeText, fileName) {
     log(`Loaded H3 recipe "${fileName}"; saved destination restored (existing artifacts will not be overwritten).\n`);
     return;
   }
+  // Old recipes name a weighting; a different one cannot be reproduced any more.
+  const warnRemovedPreset = (method, preset) => {
+    if (method === "consensus" && preset && preset !== "balanced") log(`This recipe used the removed Consensus preset "${preset}". Consensus now always uses Balanced, so the result will differ.\n`);
+  };
+  const recipeMethod = (method) => {
+    if (method !== "graviton") return method;
+    log("This recipe used GRAVITON, which was removed for LoRAs. Additive gives the same result for normal LoRAs and is selected instead.\n");
+    return "additive";
+  };
   var lines = recipeText.split("\n");
   const preserveMatch = recipeText.match(/^Preserve loader metadata:\s*(yes|no)\s*$/m);
   $("preserve-loader-metadata").checked = !preserveMatch || preserveMatch[1] === "yes";
@@ -2811,8 +2841,8 @@ async function parseRecipeAndApply(recipeText, fileName) {
     };
     const architecture = read("Architecture");
     if (architecture) { state.architecture = architecture; $("architecture").value = architecture; }
-    $("compose-merge-algorithm").value = read("Merge algorithm") || "consensus";
-    $("compose-preset").value = read("Consensus preset") || (architecture === "MiniMax H3" ? "balanced" : "conservative");
+    $("compose-merge-algorithm").value = recipeMethod(read("Merge algorithm")) || "consensus";
+    warnRemovedPreset($("compose-merge-algorithm").value, read("Consensus preset"));
     $("compose-output-adapter").value = read("Output adapter") || "auto";
     $("compose-output-rank").value = read("Output rank") || "0";
     $("compose-energy").value = read("Frobenius energy") || "0.99";
@@ -2826,7 +2856,7 @@ async function parseRecipeAndApply(recipeText, fileName) {
       const strength = Number(match[2]);
       state.loras.push({path: resolved, strength: Number.isFinite(strength) ? strength : 1, strategy: defaultLoraStrategy(), enabled: true});
     }
-    const gravitonSettings = read("GRAVITON settings");
+    const gravitonSettings = read("GRAVITON settings"); // old recipes only
     if (gravitonSettings) {
       const saved = JSON.parse(gravitonSettings);
       $("lora-global-strength").value = saved.global_strength ?? 1;
@@ -2944,19 +2974,14 @@ async function parseRecipeAndApply(recipeText, fileName) {
     $("mm-dry-run").checked = dryRun;
     $("lora-strict").checked = strictMatch;
     $("lora-allow-partial").checked = field("Allow partial LoRA matches") === "yes";
-    $("lora-merge-algorithm").value = field("Merge algorithm") || "additive";
-    $("lora-consensus-preset").value = field("Consensus preset") || "balanced";
+    $("lora-merge-algorithm").value = recipeMethod(field("Merge algorithm")) || "additive";
+    warnRemovedPreset($("lora-merge-algorithm").value, field("Consensus preset"));
     $("protect-token-refiner").checked = protectTokenRefiner;
     $("h3-turbo-complete").checked = field("H3 Turbo complete") === "yes";
+    $("moss-turbo-complete").checked = field("MOSS Turbo complete") === "yes";
 
-    // Krea2 unchain checkbox visibility + state.
+    $("krea2-unchain").checked = krea2Unchain;
     updateArchDependentUI();
-    var ucbLabel = $("krea2-unchain-label");
-    if (ucbLabel) {
-      ucbLabel.style.display = "none"; // only show when arch is actually Krea 2 in the dropdown.
-      $("krea2-unchain").checked = krea2Unchain;
-      if (architecture === "Krea 2") updateArchDependentUI();
-    }
 
     renderLoras();
     saveSettings();

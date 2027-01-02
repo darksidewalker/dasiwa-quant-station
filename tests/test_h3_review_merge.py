@@ -33,7 +33,7 @@ class H3ReviewMergeTests(unittest.TestCase):
         adapter = self.adapter('turbo', module='blocks.0.attn.qkv_proj', extra={'unknown.alpha': torch.tensor(1.)})
         payload = dict(base_path=str(base), loras=[adapter], architecture='MiniMax H3', h3_turbo_complete=True, strict_matching=False, merge_device='cpu', output_path=str(self.root/'baked.safetensors'))
         list(run_lora_merge(payload))
-        recipe = self.root/'baked.safetensors.txt'
+        recipe = self.root/'baked.txt'
         self.assertTrue(recipe.exists())
         self.assertIn('unknown.alpha', recipe.read_text())
         self.assertIn('partial', recipe.read_text())
@@ -53,7 +53,6 @@ class H3ReviewMergeTests(unittest.TestCase):
 
     def test_baking_consensus_reconstructs_bounded_rows(self):
         from core.lora_merge_engine import _merge_target_consensus
-        from core.consensus_merge import resolve_consensus_preset
         specs = [self.adapter('a', module='x'), self.adapter('b', module='x')]
         for s in specs:
             save_file({'x.diff': torch.ones(513, 2)}, s['path'])
@@ -66,7 +65,7 @@ class H3ReviewMergeTests(unittest.TestCase):
         with contextlib.ExitStack() as contexts:
             handles = {s['path']: contexts.enter_context(safe_open(s['path'], framework='pt')) for s in specs}
             with patch('core.lora_merge_engine.torch.stack', side_effect=bounded):
-                result = _merge_target_consensus(torch.zeros(513, 2), ops, handles, resolve_consensus_preset('neutral', 'MiniMax H3'), 'cpu')
+                result = _merge_target_consensus(torch.zeros(513, 2), ops, handles, 'cpu')
         torch.testing.assert_close(result, torch.ones(513, 2))
 
     def test_composition_streams_layers_and_publishes_atomic_recipe(self):
@@ -84,7 +83,7 @@ class H3ReviewMergeTests(unittest.TestCase):
             return _compose_layer(*args)
         with patch.object(TensorSpool, 'tensor', record), patch('core.lora_compose_engine._compose_layer', side_effect=check):
             self.compose(specs)
-        self.assertTrue((self.root/'out.safetensors.txt').is_file())
+        self.assertTrue((self.root/'out.txt').is_file())
         with self.assertRaises(FileExistsError):
             self.compose(specs)
 
@@ -102,7 +101,6 @@ class H3ReviewMergeTests(unittest.TestCase):
 
     def test_consensus_reconstructs_bounded_rows(self):
         from core.lora_compose_engine import _compose_layer
-        from core.consensus_merge import resolve_consensus_preset
         paths = [self.adapter('a', module='blocks.0.attn.qkv_proj'), self.adapter('b', module='blocks.0.attn.qkv_proj')]
         for spec in paths:
             save_file({'blocks.0.attn.qkv_proj.lora_A.weight': torch.ones(1, 2), 'blocks.0.attn.qkv_proj.lora_B.weight': torch.ones(513, 1)}, spec['path'])
@@ -117,12 +115,12 @@ class H3ReviewMergeTests(unittest.TestCase):
         with contextlib.ExitStack() as contexts:
             handles = {s['path']: contexts.enter_context(safe_open(s['path'], framework='pt')) for s in paths}
             with patch('core.lora_compose_engine.torch.stack', side_effect=bounded):
-                _compose_layer(items, handles, 'cpu', 'consensus', resolve_consensus_preset('neutral', 'MiniMax H3'), 'lora', None, 1, .99)
+                _compose_layer(items, handles, 'cpu', 'consensus', 'lora', None, 1, .99)
         self.assertGreaterEqual(len(sizes), 3)
 
     def test_report_measures_bf16_serialized_delta(self):
         self.compose([self.adapter('a', module='blocks.0.attn.qkv_proj'), self.adapter('b', module='blocks.0.attn.qkv_proj')])
-        recipe = (self.root/'out.safetensors.txt').read_text()
+        recipe = (self.root/'out.txt').read_text()
         reports = json.loads(recipe.split('Layer report:\n')[1])
         with safe_open(str(self.root/'out.safetensors'), framework='pt') as h:
             rebuilt = h.get_tensor('diffusion_model.blocks.0.attn.qkv_proj.lora_B.weight').float() @ h.get_tensor('diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight').float()
@@ -142,7 +140,7 @@ class H3ReviewMergeTests(unittest.TestCase):
             events = self.compose([self.adapter('a'), self.adapter('b')])
         self.assertEqual(calls, ['cuda:0', 'cpu'])
         self.assertIn('CPU retry', ''.join(e.get('text', '') for e in events))
-        reports = json.loads((self.root/'out.safetensors.txt').read_text().split('Layer report:\n')[1])
+        reports = json.loads((self.root/'out.txt').read_text().split('Layer report:\n')[1])
         self.assertEqual(reports[0]['device'], 'cpu')
         self.assertEqual(reports[0]['fallback_reason'], 'cuda_oom')
 
@@ -196,7 +194,7 @@ class H3ReviewMergeTests(unittest.TestCase):
 
     def test_auto_rank_cap_is_reported_as_legacy_cap(self):
         self.compose([self.adapter('a', module='blocks.0.attn.qkv_proj'), self.adapter('b', module='blocks.0.attn.qkv_proj')])
-        reports = json.loads((self.root/'out.safetensors.txt').read_text().split('Layer report:\n')[1])
+        reports = json.loads((self.root/'out.txt').read_text().split('Layer report:\n')[1])
         self.assertEqual(reports[0]['effective_rank_cap'], 1)
         self.assertEqual(reports[0]['error_basis'], 'serialized_vs_original_merged_delta')
         self.assertEqual(reports[0]['storage_dtype'], 'BF16')

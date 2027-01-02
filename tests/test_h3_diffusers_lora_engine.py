@@ -114,7 +114,7 @@ class DiffusersH3LoraTests(unittest.TestCase):
         self.assertFalse(any(k.endswith(".alpha") for k in out))
         for module, d in want.items():
             self.assertLess(rel(delta(out, module), d), 1e-2, module)  # bf16 factors
-        recipe = open(self.path("out") + ".txt").read()
+        recipe = open(os.path.splitext(self.path("out"))[0] + ".txt").read()
         self.assertTrue(recipe.startswith("DaSiWa H3 Diffusers LoRA Conversion Recipe"))
         self.assertIn("MiniMax H3 Community License", recipe)
 
@@ -258,7 +258,7 @@ class DiffusersH3LoraTests(unittest.TestCase):
         for module, d in expected(self.src, self.curve).items():
             self.assertLess(rel(delta(out, module), d), 1e-2, module)
         self.assertIn("median_relative_error", log)
-        recipe = open(self.path("out") + ".txt").read()
+        recipe = open(os.path.splitext(self.path("out"))[0] + ".txt").read()
         self.assertIn('"per_module"', recipe)
         capped, log, _ = self.run_convert("capped", curve=False, representation="svd", max_rank=2)
         self.assertEqual(capped["diffusion_model.blocks.0.attn.qkv_proj.lora_A.weight"].shape[0], 2)

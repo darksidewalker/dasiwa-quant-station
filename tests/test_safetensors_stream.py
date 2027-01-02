@@ -60,19 +60,19 @@ class DestinationTests(unittest.TestCase):
             source = Path(d) / 'source.safetensors'
             source.touch()
             output = str(Path(d) / 'out.safetensors')
-            Path(output+'.txt').touch()
+            Path(output).with_suffix('.txt').touch()
             with self.assertRaises(FileExistsError):
                 destination({'output_path': output}, 'unused', [str(source)])
 
     def test_name_suffix_default_keeps_input_name_next_to_input(self):
-        from core.safetensors_stream import name_suffix
+        from core.output_naming import derived_name
         with tempfile.TemporaryDirectory() as d:
             source = Path(d) / 'My Model.safetensors'
             source.touch()
-            out = destination({}, name_suffix(source, 'extract'), [str(source)])
-            self.assertEqual(out, str(Path(d) / 'My Model_extract.safetensors'))
+            out = destination({}, derived_name(source, 'extract'), [str(source)])
+            self.assertEqual(out, str(Path(d) / 'My Model-extract.safetensors'))
             # an explicit output_name still wins
-            out = destination({'output_name': 'custom.safetensors'}, name_suffix(source, 'extract'), [str(source)])
+            out = destination({'output_name': 'custom.safetensors'}, derived_name(source, 'extract'), [str(source)])
             self.assertEqual(out, str(Path(d) / 'custom.safetensors'))
 
 

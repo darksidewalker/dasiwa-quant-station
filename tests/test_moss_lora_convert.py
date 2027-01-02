@@ -77,6 +77,36 @@ class MossLoraConvertTests(unittest.TestCase):
             # Factors are stored BF16 in the converted file; compare with BF16 tolerance.
             torch.testing.assert_close(merged, expected, rtol=2e-2, atol=2e-2)
 
+    def test_text_part_is_left_out_by_default_and_exact_when_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tensors = load_file(str(_split_lora(tmp)))
+            g = torch.Generator().manual_seed(3)
+            prefix = "diffusion_model.text_embedder."
+            for leaf in ("blocks.0.q", "blocks.0.k", "blocks.0.v", "blocks.1.ffn_gate", "proj"):
+                tensors[f"{prefix}{leaf}.lora_A.weight"] = torch.randn(2, H, generator=g)
+                tensors[f"{prefix}{leaf}.lora_B.weight"] = torch.randn(H, 2, generator=g)
+            # Not a text module: still reported as unknown with the option on.
+            tensors["diffusion_model.video_embedder.lora_A.weight"] = torch.randn(2, H, generator=g)
+            tensors["diffusion_model.video_embedder.lora_B.weight"] = torch.randn(H, 2, generator=g)
+            lora = tmp / "with_text.safetensors"
+            save_file(tensors, str(lora))
+
+            log = self._events_text(_convert(lora, tmp / "off.safetensors"))
+            self.assertIn("Text part left out: 5", log)
+            self.assertFalse([k for k in load_file(str(tmp / "off.safetensors")) if "text_embedder" in k])
+
+            log = self._events_text(_convert(lora, tmp / "on.safetensors", keep_text_part=True))
+            self.assertIn("video_embedder", log)
+            out = load_file(str(tmp / "on.safetensors"))
+            self.assertEqual({k.rsplit(".lora_", 1)[0] for k in out}, {
+                "diffusion_model.layers.0.proj.qkv", prefix + "blocks.0.qkv",
+                prefix + "blocks.1.ffn_gate", prefix + "proj"})
+            merged = out[prefix + "blocks.0.qkv.lora_B.weight"].float() @ out[prefix + "blocks.0.qkv.lora_A.weight"].float()
+            expected = torch.cat([tensors[f"{prefix}blocks.0.{leaf}.lora_B.weight"]
+                                  @ tensors[f"{prefix}blocks.0.{leaf}.lora_A.weight"] for leaf in "qkv"])
+            torch.testing.assert_close(merged, expected, rtol=2e-2, atol=2e-2)
+
     def test_bake_of_converted_matches_bake_of_original(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

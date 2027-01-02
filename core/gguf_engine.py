@@ -1,6 +1,7 @@
 # core/gguf_engine.py
 import os, subprocess, sys, json, re, hashlib, time
 from core.metadata_manager import write_gguf_meta
+from core.output_naming import quant_stem
 from core.safetensors_engine import write_quant_recipe
 from config import ROOT_DIR
 from safetensors import safe_open
@@ -126,7 +127,7 @@ def run_gguf_conversion(MODELS_DIR, source_path, formats, model_name, log_acc,
             continue
 
         q_flag = q_map.get(fmt, "q8_0")
-        out_filename = f"{sanitized_model_name}_{q_flag.upper()}"
+        out_filename = quant_stem(sanitized_model_name, q_flag.upper())
         final_path = os.path.join(MODELS_DIR, f"{out_filename}.gguf")
 
         if os.path.exists(final_path):

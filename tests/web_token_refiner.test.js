@@ -42,12 +42,13 @@ test('recipe loads protection and preserves old recipes with missing optional fi
   for (const option of ['', 'Protect Token Refiner: yes\n', 'Protect Token Refiner: no\n']) {
     const ctx = context();
     ctx.$('protect-token-refiner').checked = true;
+    const logged = []; ctx.log = (text) => logged.push(text);
     const recipe = `DaSiWa LoRA Merge Recipe\nOutput: out.safetensors\nBase checkpoint: /base.safetensors\nArchitecture: MiniMax H3\nDefault strategy: Balanced\nMerge algorithm: consensus\nConsensus preset: neutral\nGlobal strength: 1\nAdaptive scaling: no\nDry run first: yes\nStrict matching: yes\nKrea2 unchain: no\n${option}\n--------\nLoRAs\n--------\n1. /a.safetensors\n Strength: 0\n Strategy: Balanced\n2. /b.safetensors\n Strength: -0.5\n Strategy: Balanced\n--------\nMerge Summary\n`;
     ctx.recipe = recipe;
     await vm.runInNewContext(`${fn('parseRecipeAndApply')}\nparseRecipeAndApply(recipe, 'test.txt')`, ctx);
     assert.equal(ctx.$('protect-token-refiner').checked, option.includes('yes'));
     assert.equal(ctx.$('lora-merge-algorithm').value, 'consensus');
-    assert.equal(ctx.$('lora-consensus-preset').value, 'neutral');
+    assert.ok(logged.some((text) => text.includes('removed Consensus preset "neutral"')));
     assert.equal(ctx.state.loras.length, 2);
     assert.equal(ctx.state.loras[0].strength, 0);
     assert.equal(ctx.state.loras[1].strength, -0.5);

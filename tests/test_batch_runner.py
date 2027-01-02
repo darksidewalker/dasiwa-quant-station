@@ -30,11 +30,11 @@ class BatchRunnerTests(unittest.TestCase):
     def test_output_name_appends_suffix_to_the_input_name(self):
         events = list(run_batch(fake_engine, {"input_path": "/in/My Lora.safetensors"}))
         text = "".join(e.get("text", "") for e in events)
-        self.assertIn("My Lora_norm.safetensors", text)
+        self.assertIn("My Lora-norm.safetensors", text)
         events = list(run_batch(fake_engine, {"input_paths": ["/in/A.safetensors", "/in/B.safetensors"]}, suffix="fused"))
         text = "".join(e.get("text", "") for e in events)
-        self.assertIn("A_fused.safetensors", text)
-        self.assertIn("B_fused.safetensors", text)
+        self.assertIn("A-fused.safetensors", text)
+        self.assertIn("B-fused.safetensors", text)
 
     def test_batch_isolates_failures_and_derives_names(self):
         payload = {"input_paths": ["/in/good.safetensors", "/in/bad.safetensors", "/in/other.safetensors"]}
@@ -50,8 +50,8 @@ class BatchRunnerTests(unittest.TestCase):
         self.assertEqual(errors[0]["data"]["error"], "boom")
         self.assertEqual((summary["data"]["done"], summary["data"]["failed"]), (2, 1))
         self.assertEqual(events[-1]["status"], "finished with failures")
-        self.assertIn("good_normalized.safetensors", "".join(e.get("text", "") for e in events))
-        self.assertIn("other_normalized.safetensors", "".join(e.get("text", "") for e in events))
+        self.assertIn("good-normalized.safetensors", "".join(e.get("text", "") for e in events))
+        self.assertIn("other-normalized.safetensors", "".join(e.get("text", "") for e in events))
 
     def test_all_failures_still_terminates_with_one_done(self):
         events = list(run_batch(fake_engine, {"input_paths": ["/x/bad.safetensors"]}))

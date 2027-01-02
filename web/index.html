@@ -108,6 +108,10 @@
           <label class="field compact" id="norm-max-rank-label"><span title="0 means no explicit rank cap on the optional SVD path">Max rank</span><input id="norm-max-rank" type="number" min="0" step="1" value="0" title="Rank cap for the optional SVD path; 0 = no cap"></label>
           <label class="field compact" id="norm-diff-energy-label"><span title="0 keeps .diff patches as diff patches. 0.5..1 converts each diff patch to a LoRA by SVD (lossy, reported). Not available for MOSS, which has no diff-patch sources.">Diff → LoRA energy</span><input id="norm-diff-energy" type="number" min="0" max="1" step="0.001" value="0" title="0 keeps .diff patches; 0.5..1 converts them to LoRA factors"></label>
         </div>
+        <label class="checkline" id="norm-keep-text-label" style="display:none">
+          <input id="norm-keep-text" type="checkbox" title="Off (default): only the picture layers are kept, as before. That is enough for styles, bodies and checkpoints that should work without trigger words. On: also keeps what the LoRA learned in text_embedder, so it reacts more closely to prompt words and trigger words. The file gets a little bigger and ends in _fused_text. MOSS Image only.">
+          <span title="Off (default): only the picture layers are kept, as before. That is enough for styles, bodies and checkpoints that should work without trigger words. On: also keeps what the LoRA learned in text_embedder, so it reacts more closely to prompt words and trigger words. The file gets a little bigger and ends in _fused_text. MOSS Image only.">Keep text part (text_embedder)</span>
+        </label>
         <p class="hint" id="norm-mode-note">Architecture is auto-detected from the adapter when the Architecture field is left unset.</p>
         <div id="norm-results" class="norm-results" hidden></div>
       </section>
@@ -255,7 +259,7 @@
             <span class="mode-label">Mode:</span>
             <button class="active" data-mode="quantize" type="button" title="Quantize a checkpoint to GGUF or safetensors formats">Quantize</button>
             <button data-mode="lora" type="button" title="Bake one or more LoRAs into a checkpoint">LoRA Merge</button>
-            <button data-mode="compose" type="button" title="Consensus-merge adapters into a reusable LoRA or LoKr">Merge LoRAs</button>
+            <button data-mode="compose" type="button" title="Combine several LoRAs into one reusable LoRA file">Merge LoRAs</button>
             <button data-mode="extract" type="button" title="Extract a LoRA from the difference between two matching checkpoints">LoRA Extract</button>
             <button data-mode="h3-prune" type="button" title="Explicitly prune a full floating MiniMax H3 checkpoint">H3 Prune</button>
             <button data-mode="h3-adapter-convert" type="button" title="Convert a full H3 adapter into an exact pruned target gauge">Convert Adapter</button>
@@ -301,20 +305,19 @@
 
         <section class="lora-card hidden" data-workflow-panel="lora">
           <div class="lora-controls" id="compose-controls" style="display:none">
-            <label class="field compact"><span>Algorithm</span><select id="compose-merge-algorithm" title="Consensus blends directions; additive reproduces a weighted live adapter stack before compression"><option value="consensus">Consensus</option><option value="additive">Additive</option><option value="graviton" title="Base-free spectral denoising of the signed delta sum; GD-auto rank, no checkpoint geodesic">GRAVITON (base-free spectral)</option></select></label>
-            <label class="field compact" title="Consensus weighting: Balanced adds diversity filtering and comfort bandpass; Conservative rejects weakly aligned rows; Neutral uses similarity weights without diversity."><span>Consensus preset</span><select id="compose-preset" title="Choose Balanced, Conservative, or Neutral consensus weighting"><option value="balanced">Balanced</option><option value="conservative">Conservative</option><option value="neutral">Neutral</option></select></label>
-            <label class="field compact"><span>Output adapter</span><select id="compose-output-adapter" title="Auto writes LoKr on layers with compatible direct-LoKr anchors and LoRA elsewhere; LoRA writes SVD factors; Direct LoKr needs anchors and may be lossy."><option value="auto">Auto</option><option value="lora">LoRA</option><option value="lokr">Direct LoKr</option></select></label>
-            <label class="field compact"><span title="Maximum SVD rank for LoRA output. 0 removes the explicit cap but defaults to the largest input rank per layer; higher ranks increase size and compute.">Max rank (0 = auto)</span><input id="compose-output-rank" type="number" min="0" step="1" value="0" title="0 uses the largest input rank per layer; a positive value caps the output rank and may miss the energy target"></label>
-            <label class="field compact"><span title="Target fraction of squared singular-value energy retained by standard LoRA SVD; a rank cap may prevent reaching it. Does not apply to LoKr layers.">Frobenius energy</span><input id="compose-energy" type="number" min="0.5" max="1" step="0.001" value="0.99" title="LoRA SVD energy target from 0.5 to 1; not a visual-quality guarantee"></label>
+            <label class="field compact"><span title="How the LoRAs are combined">Merge method</span><select id="compose-merge-algorithm" title="How the LoRAs are combined; the line below explains the selected method"><option value="comfyui">Same as ComfyUI</option><option value="additive">Additive (compressed)</option><option value="consensus">Consensus (average)</option></select></label>
+            <label class="field compact" id="compose-output-adapter-field"><span>Output adapter</span><select id="compose-output-adapter" title="Auto writes LoKr on layers with compatible direct-LoKr anchors and LoRA elsewhere; LoRA writes SVD factors; Direct LoKr needs anchors and may be lossy."><option value="auto">Auto</option><option value="lora">LoRA</option><option value="lokr">Direct LoKr</option></select></label>
+            <label class="field compact" id="compose-output-rank-field"><span title="Maximum SVD rank for LoRA output. 0 removes the explicit cap but defaults to the largest input rank per layer; higher ranks increase size and compute.">Max rank (0 = auto)</span><input id="compose-output-rank" type="number" min="0" step="1" value="0" title="0 uses the largest input rank per layer; a positive value caps the output rank and may miss the energy target"></label>
+            <label class="field compact" id="compose-energy-field"><span title="Target fraction of squared singular-value energy retained by standard LoRA SVD; a rank cap may prevent reaching it. Does not apply to LoKr layers.">Frobenius energy</span><input id="compose-energy" type="number" min="0.5" max="1" step="0.001" value="0.99" title="LoRA SVD energy target from 0.5 to 1; not a visual-quality guarantee"></label>
             <label class="field compact"><span title="Error aborts on incompatible adapter layers; Skip omits them and reports the skipped layers.">Mismatch</span><select id="compose-mismatch" title="Choose whether incompatible layers abort the composition or are skipped"><option value="error">Error</option><option value="skip">Skip incompatible layers</option></select></label>
+            <p id="compose-method-note" class="method-note" role="status" aria-live="polite"></p>
             <p id="compose-output-indicator" class="adapter-output-indicator" role="status" aria-live="polite"></p>
-            <p class="muted-note">Direct LoKr output needs a compatible direct-LoKr input to define factor shapes. Auto falls back to LoRA for unanchored layers.</p>
+            <p class="muted-note" id="compose-lokr-note">Direct LoKr output needs a compatible direct-LoKr input to define factor shapes. Auto falls back to LoRA for unanchored layers.</p>
           </div>
           <div class="lora-controls bake-options" id="lora-bake-controls">
             <fieldset class="merge-option-group"><legend>Merge</legend>
               <div class="merge-option-fields">
-                <label class="field compact"><span title="Additive sums scaled adapter deltas; Consensus blends contributors for each target tensor before baking into the checkpoint.">Merge algorithm</span><select id="lora-merge-algorithm" title="Choose conventional addition or consensus-weighted blending"><option value="additive">Additive</option><option value="consensus">Consensus</option><option value="graviton" title="Base to base + summed signed deltas; GD-auto spectral/polar merge at t=1; conditioning stays spectral-linear">GRAVITON</option></select></label>
-                <label class="field compact"><span title="Balanced uses diversity and comfort bandpass; Conservative rejects weakly aligned rows; Neutral similarity-weights without diversity. Used only with Consensus.">Consensus preset</span><select id="lora-consensus-preset" title="Consensus only: choose Balanced, Conservative, or Neutral weighting"><option value="balanced">Balanced</option><option value="conservative">Conservative</option><option value="neutral">Neutral</option></select></label>
+                <label class="field compact"><span title="How the LoRAs are combined">Merge method</span><select id="lora-merge-algorithm" title="How the LoRAs are combined; the line below explains the selected method"><option value="comfyui">Same as ComfyUI</option><option value="additive">Additive (protected)</option><option value="consensus">Consensus (average)</option></select></label>
                 <label class="field compact">
                   <span title="Multiplier applied to all LoRA strengths (0=none, 1=full, >1=boosted)">Global Strength</span>
                   <input id="lora-global-strength" type="number" min="-3" max="3" step="0.05" value="1" title="Multiplier applied to all LoRA strengths (-3..3; 0=none, 1=full, negative subtracts)">
@@ -341,13 +344,15 @@
                 </label>
               </div>
             </fieldset>
+            <p id="lora-method-note" class="method-note" role="status" aria-live="polite"></p>
             <div class="merge-option-toggles" role="group" aria-label="Merge behavior">
                 <label class="checkline" id="h3-turbo-complete-label" title="Opt-in complete additive H3 Turbo baking, including validated AdaLN updates; not an inference-quality guarantee"><input id="h3-turbo-complete" type="checkbox" title="Requires floating MiniMax H3, additive algorithm and compatible adapter gauge"><span>Complete H3 Turbo</span></label>
-                <label class="checkline">
+                <label class="checkline" id="moss-turbo-complete-label" title="Also bake the timestep-conditioning layers a MOSS turbo LoRA carries (time_embedding, shared_block_modulation, video_head_modulation), which are otherwise preserved"><input id="moss-turbo-complete" type="checkbox" title="MOSS Image only; works with Additive and Consensus"><span>Complete MOSS Turbo</span></label>
+                <label class="checkline" id="lora-adaptive-label">
                   <input id="lora-adaptive" type="checkbox">
                   <span title="Experimental: renormalize LoRA deltas by tensor norms. Leave off for ComfyUI-like live LoRA parity.">Adaptive scaling</span>
                 </label>
-                <label class="checkline">
+                <label class="checkline" id="lora-strict-label">
                   <input id="lora-strict" type="checkbox" checked>
                   <span title="Fail if any LoRA key doesn't match the base; uncheck to skip unmatched keys">Strict key matching</span>
                 </label>

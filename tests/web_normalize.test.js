@@ -96,3 +96,18 @@ test('normalize visibility note distinguishes MOSS and hides diff energy for it'
   assert.equal(c2.elements['norm-diff-energy-label'].style.display, '');
   assert.match(c2.elements['norm-mode-note'].textContent, /auto-detected/);
 });
+
+test('MOSS text part is off by default, sent when checked, explained and persisted', async () => {
+  const off = await start(context({state: {architecture: 'MOSS Image'}}));
+  assert.equal(off.body.keep_text_part, false);
+  const c = context({state: {architecture: 'MOSS Image'}});
+  c.elements['norm-keep-text'] = {checked: true};
+  assert.equal((await start(c)).body.keep_text_part, true);
+  assert.ok(!('keep_text_part' in (await start(context())).body), 'MOSS only');
+  const input = html.match(/<input id="norm-keep-text"[^>]*>/)[0];
+  assert.ok(!/ checked/.test(input.replace(/title="[^"]*"/, '')));
+  assert.match(input, /title="[^"]*trigger words/);
+  assert.match(source, /keepText: \$\("norm-keep-text"\)\.checked/);
+  assert.match(source, /\$\("norm-keep-text"\)\.checked = Boolean\(normalize\.keepText\)/);
+  assert.match(source, /"norm-diff-energy", "norm-keep-text"\]\.forEach/);
+});

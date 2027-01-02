@@ -33,7 +33,7 @@ def classify_wan22_key(key: str) -> str:
         return "self_attn_qkv"
 
     # Self-attention output projection
-    if re.search(r"\.self_attn\.proj", key):
+    if re.search(r"\.self_attn\.(?:proj|o)(?:\.|$)", key):
         return "self_attn_out"
 
     # Cross-attention Q/K/V
@@ -41,7 +41,7 @@ def classify_wan22_key(key: str) -> str:
         return "cross_attn_qkv"
 
     # Cross-attention output projection
-    if re.search(r"\.cross_attn\.proj", key):
+    if re.search(r"\.cross_attn\.(?:proj|o)(?:\.|$)", key):
         return "cross_attn_out"
 
     # FFN up projection (ffn.0 or ffn.net.0)

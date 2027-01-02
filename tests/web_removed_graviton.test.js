@@ -5,14 +5,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync('web/index.html', 'utf8');
 const js = fs.readFileSync('web/app.js', 'utf8');
-test('both existing algorithm selectors offer opt-in GRAVITON', () => {
+test('both existing algorithm selectors offer ComfyUI first and no GRAVITON', () => {
  for (const id of ['lora-merge-algorithm', 'compose-merge-algorithm']) {
   const select = html.match(new RegExp(`<select id="${id}"[^>]*>([\\s\\S]*?)</select>`))[1];
-  assert.match(select, /value="graviton"/);
+  assert.match(select, /^<option value="comfyui">/);
+  assert.doesNotMatch(select, /graviton/i);
  }
- assert.match(html, /base-free spectral/i);
 });
-test('GRAVITON compose recipe restores signed/zero strengths, strategies and compute settings', async () => {
+test('an old GRAVITON compose recipe loads as Additive and restores signed/zero strengths, strategies and compute settings', async () => {
  const start = js.indexOf('async function parseRecipeAndApply(');
  const rest = js.slice(start);
  const end = rest.slice(1).search(/\n(?:(?:async )?function |const \$|init\(\))/);
@@ -26,18 +26,18 @@ test('GRAVITON compose recipe restores signed/zero strengths, strategies and com
  await vm.runInNewContext(`${source}\nparseRecipeAndApply(recipe, 'recipe.txt')`, {recipe, $, state,
    resolveRecipeModelPath: async path => path, defaultLoraStrategy: () => 'Balanced',
    setWorkflowMode() {}, renderLoras() {}, saveSettings() {}, log() {}});
- assert.equal($('compose-merge-algorithm').value, 'graviton');
+ assert.equal($('compose-merge-algorithm').value, 'additive');
  assert.equal($('lora-global-strength').value, 0);
  assert.deepEqual(Array.from(state.loras, item => [item.strength, item.strategy]), [[-0,'Motion'],[0,'Visuals']]);
  assert.equal($('lora-vram-headroom').value, 2048);
 });
 
-test('saved GRAVITON algorithm round-trips through existing compose settings', () => {
+test('a saved GRAVITON choice becomes Additive', () => {
  const loader = js.slice(js.indexOf('const compose = s.compose || {};'), js.indexOf('const modelMerge = s.modelMerge || {};'));
- const elements = Object.fromEntries(['compose-merge-algorithm','compose-preset','compose-output-adapter','compose-output-rank','compose-energy','compose-mismatch'].map(id => [id, {value:''}]));
- const s = {compose:{mergeAlgorithm:'graviton'}};
+ const elements = Object.fromEntries(['compose-merge-algorithm','compose-output-adapter','compose-output-rank','compose-energy','compose-mismatch'].map(id => [id, {value:''}]));
+ const s = {mergeMethods:2, compose:{mergeAlgorithm:'graviton'}};
  const $ = id => elements[id];
  // Evaluate only this repository's settings-loader code, never user input.
  eval(loader);
- assert.equal(elements['compose-merge-algorithm'].value, 'graviton');
+ assert.equal(elements['compose-merge-algorithm'].value, 'additive');
 });

@@ -14,6 +14,12 @@ def is_moss_preserved_key(key: str) -> bool:
     return any(pattern.search(key) for pattern in _PRESERVE_RX)
 
 
+def is_moss_turbo_update_key(key: str) -> bool:
+    """Narrow exception: timestep conditioning that distilled adapters retrain."""
+    return bool(re.fullmatch(
+        r"(?:.*\.)?(?:time_embedding\.\d+|shared_block_modulation|video_head_modulation)\.(?:weight|bias)", key))
+
+
 def classify_moss_key(key: str) -> str:
     if is_moss_preserved_key(key):
         return "preserve"
