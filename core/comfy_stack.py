@@ -287,7 +287,8 @@ def _apply_dora(weight: torch.Tensor, delta: torch.Tensor, dora: torch.Tensor, s
 
 def apply_stack(base: torch.Tensor, ops: List[Dict[str, Any]], handles: Dict[str, Any], device: str) -> torch.Tensor:
     with torch.no_grad():
-        full = base.to(device=device, dtype=torch.float32, copy=True)
+        # Move and convert separately: a combined .to() converts on the CPU.
+        full = base.to(device).to(torch.float32, copy=True)
         for op in ops:
             if op.get("is_builtin_unchain"):
                 full[0, 8:11] *= 1 + op["scale"]
@@ -309,4 +310,4 @@ def apply_stack(base: torch.Tensor, ops: List[Dict[str, Any]], handles: Dict[str
                 _apply_dora(weight, delta * alpha, dora, strength)
             else:
                 weight += (strength * alpha) * delta
-        return full.to(device="cpu", dtype=base.dtype)
+        return full.to(base.dtype).cpu()

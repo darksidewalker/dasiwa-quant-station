@@ -271,18 +271,19 @@ def test_minimum_kitchen_version_is_enforced():
 def test_preserved_tensors_are_copied_without_loading():
     from core.w6a8_engine import run_w6a8_conversion
     import core.w6a8_engine as engine
-    real_open = engine.safe_open
+    real_open = engine.TensorReader
     loaded = []
     class TrackedSource:
         def __init__(self, *args, **kwargs): self.source = real_open(*args, **kwargs)
         def __enter__(self): self.handle = self.source.__enter__(); return self
         def __exit__(self, *args): return self.source.__exit__(*args)
+        def plan(self, keys): self.handle.plan(keys)
         def get_tensor(self, key): loaded.append(key); return self.handle.get_tensor(key)
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / 'source.safetensors'
         save_file({'blocks.0.mlp.fc1.weight': torch.ones(2, 256),
                    'final_layer.video_out.weight': torch.ones(2, 256)}, str(source))
-        with mock.patch('core.w6a8_engine.safe_open', TrackedSource), mock.patch(
+        with mock.patch('core.w6a8_engine.TensorReader', TrackedSource), mock.patch(
                 'core.w6a8_engine.verify_architecture_match', return_value=(True, 'ok')):
             events = list(run_w6a8_conversion(tmp, str(source), 'output', 'MiniMax H3', 'Simple', False))
         assert events[-1][1] == 'W6A8 complete', events

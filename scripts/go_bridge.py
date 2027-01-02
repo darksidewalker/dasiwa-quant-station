@@ -294,6 +294,7 @@ def cmd_quantize(args):
             output_dir, source_path, model_name, model_type, strategy, is_full,
             custom_metadata=custom_metadata,
             preserve_loader_metadata=payload.get("preserve_loader_metadata", True),
+            device_options=payload,
         ))
         log_acc = last_log or log_acc
 
@@ -303,6 +304,7 @@ def cmd_quantize(args):
             output_dir, source_path, model_name, model_type, strategy, is_full,
             custom_metadata=custom_metadata,
             preserve_loader_metadata=payload.get("preserve_loader_metadata", True),
+            device_options=payload,
         ))
         log_acc = last_log or log_acc
 
@@ -311,6 +313,7 @@ def cmd_quantize(args):
             output_dir, source_path, model_name, model_type, strategy, is_full,
             custom_metadata=custom_metadata,
             preserve_loader_metadata=payload.get("preserve_loader_metadata", True),
+            device_options=payload,
         ):
             if log:
                 _emit({"type": "log", "text": log})

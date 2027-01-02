@@ -2,6 +2,9 @@
 
 ## 2027.01.xx-comfyui-merge (unreleased, uncommitted)
 
+- **Faster quantizing, model merging and LoRA extraction:** W4A8, W6A8, INT4 ConvRot, GRAVITON and H3 delta now calculate on the GPU, layer by layer, and use the CPU when the graphics memory does not suffice or there is no CUDA card. Calculation alone for a pruned MiniMax H3 (40 GB, RTX 5090): W4A8 16 min → 5 s, W6A8 19 min → 31 s, INT4 66 s → 5 s, GRAVITON auto rank 24.5 min → 1.5 min (one layer of each large shape measured, multiplied by the layer count). Complete runs take longer, because the drive sets the pace. The result is equally accurate but not identical byte for byte to one from the CPU; the log and the quantization recipes name the device.
+- **LoRA extraction** uses the eigenvectors of the smaller Gram matrix instead of a dense SVD, with the kept energy measured on the result. Same rank (±1) and error as the dense SVD on real H3 layers.
+- **Less disk work:** large layers are read ahead while the GPU calculates, and on Btrfs/XFS the finished data is no longer written twice.
 - **New merge method "Same as ComfyUI"** (`merge_algorithm: comfyui`), now the UI default in LoRA Merge and Merge LoRAs. Baking gives the result of loading the same LoRAs live: no protected layers, ComfyUI's key names, DoRA, LoHa, factorized LoKr, norm and `set_weight` patches, and attention settings. Merge LoRAs joins factors without loss (ranks add up). API defaults are unchanged.
 - **Clearer merge options:** each method has a plain explanation, options a method does not use are hidden, and a note appears when a setting breaks ComfyUI parity. New LoRAs start at strength 1.0 (was 0.65), as in ComfyUI. Saved settings on the old defaults (Additive / Consensus) move to the new one once.
 - **Removed GRAVITON from LoRA Merge and Merge LoRAs**; it gave the same result as Additive on real LoRAs, only slower. Model Merge keeps it. Old recipes and saved settings switch to Additive; API requests get an error.

@@ -90,6 +90,8 @@ from safetensors.torch import save_file
 
 from utils.lora_inspector import read_safetensors_manifest
 from core.metadata_manager import _LOADER_CONFIG_KEYS, merge_custom_metadata
+from core.safetensors_stream import TensorReader
+from core.tensor_device import TensorDevice
 from core.watermark import watermark_for
 
 # ---------------------------------------------------------------------------
@@ -451,9 +453,9 @@ def _randomized_svd_cap(
         # so the approximation is exact and all energy is captured.
         return mat32.clone(), 1.0, r
     k = min(r + 5, min(mat.shape))
-    gen = torch.Generator(device=mat.device).manual_seed(42)
-    omega = torch.randn(mat.shape[1], k, generator=gen,
-                        dtype=torch.float32, device=mat.device)
+    # Drawn on the CPU so every device sketches with the same numbers.
+    gen = torch.Generator().manual_seed(42)
+    omega = torch.randn(mat.shape[1], k, generator=gen, dtype=torch.float32).to(mat.device)
     y = mat32 @ omega
     for _ in range(3):  # power iteration
         y = mat32.t() @ y
@@ -613,6 +615,7 @@ def _run_h3_delta(
     meta: Dict[str, str],
     overlay_key_map: Optional[Dict[str, str]] = None,
     preserve_structural: bool = True,
+    device_options: Optional[Dict[str, Any]] = None,
 ) -> Iterable[Dict[str, str]]:
     """
     Compute W = fl + s * Δ (Δ = ref − fl, optionally rank-capped) for
@@ -661,6 +664,7 @@ def _run_h3_delta(
     meta["h3_delta_variant"] = _h3_variant(base_manifest)
     meta["h3_delta_preserve_structural"] = "1" if preserve_structural else "0"
 
+    devices = TensorDevice(device_options)
     svd_counts = 0
     zero_delta_keys = 0
     preserved_keys = 0
@@ -686,8 +690,9 @@ def _run_h3_delta(
     with open(tmp_output_path, "wb") as out_f:
         out_f.write(struct.pack("<Q", header_size))
         out_f.write(header_bytes)
-        with safe_open(fl2va_path, framework="pt", device="cpu") as bf, \
-             _OverlayReader(ref2va_path, overlay_key_map) as of:
+        with TensorReader(fl2va_path) as bf, _OverlayReader(ref2va_path, overlay_key_map) as of:
+            bf.plan(keys)
+            of.plan(key for key in keys if not (preserve_structural and _h3_structural_key(key)))
             for i, key in enumerate(keys):
                 base_t = bf.get_tensor(key)
                 if preserve_structural and _h3_structural_key(key):
@@ -695,15 +700,20 @@ def _run_h3_delta(
                     preserved_keys += 1
                     out = base_t
                 else:
-                    ref_t = of.get_tensor(key)
-                    # fp32 delta for numerical stability; cast back to base dtype.
-                    base32 = base_t.to(torch.float32)
-                    ref32 = ref_t.to(torch.float32)
-                    delta = ref32 - base32
+                    low_rank = rank > 0 and _is_svd_eligible(key, tuple(base_t.shape))
 
-                    if rank > 0 and _is_svd_eligible(key, tuple(base_t.shape)):
-                        approx, cap_frac, _ach = _randomized_svd_cap(delta, rank)
-                        delta = approx
+                    def fuse(device):
+                        # fp32 delta for numerical stability; cast back to base dtype.
+                        base32 = base_t.to(device).to(torch.float32)
+                        ref32 = of.get_tensor(key).to(device).to(torch.float32)
+                        delta, captured = ref32 - base32, 1.0
+                        if low_rank:
+                            delta, captured, _ = _randomized_svd_cap(delta, rank)
+                        return ((base32 + strength * delta).to(base_t.dtype).cpu(), captured,
+                                torch.equal(ref32, base32))
+
+                    out, cap_frac, unchanged = devices.run(fuse, base_t.numel(), 28)
+                    if low_rank:
                         svd_counts += 1
                         fam = _classify_h3_family(key)
                         rec = energy_scratch.setdefault(fam, {"cap": 0.0, "n": 0})
@@ -713,11 +723,8 @@ def _run_h3_delta(
                         exact_family_counts[_classify_h3_family(key)] = \
                             exact_family_counts.get(_classify_h3_family(key), 0) + 1
 
-                    if torch.equal(ref32, base32):
+                    if unchanged:
                         zero_delta_keys += 1
-
-                    out = (base32 + strength * delta).to(base_t.dtype)
-                    del ref_t, base32, ref32, delta
                 _write_tensor_bytes(out_f, out)
                 del out, base_t
 
@@ -776,7 +783,7 @@ def _run_h3_delta(
         f"(svd-approx={svd_counts}, exact-families="
         f"{sum(exact_family_counts.values()) if rank > 0 else total_keys}, "
         f"zero-delta={zero_delta_keys}), mode={mode}, strength={strength}, "
-        f"elapsed {_format_duration(elapsed_total)}, output={output_path}\n"
+        f"elapsed {_format_duration(elapsed_total)}, output={output_path}\n{devices.log()}"
     )
     yield {"type": "done", "status": "finished"}
 
@@ -1040,14 +1047,17 @@ def _unwrap_overlay_manifest(overlay_manifest: Dict[str, Any]) -> Dict[str, str]
 
 
 class _OverlayReader:
-    """safe_open handle that resolves bare keys through the unwrap map."""
+    """Tensor reader that resolves bare keys through the unwrap map."""
 
     def __init__(self, path: str, key_map: Optional[Dict[str, str]]):
-        self._f = safe_open(path, framework="pt", device="cpu")
+        self._f = TensorReader(path)
         self._map = key_map or {}
 
     def get_tensor(self, key: str) -> torch.Tensor:
         return self._f.get_tensor(self._map.get(key, key))
+
+    def plan(self, keys: Iterable[str]) -> None:
+        self._f.plan(self._map.get(key, key) for key in keys)
 
     def __enter__(self) -> "_OverlayReader":
         return self
@@ -1056,7 +1066,7 @@ class _OverlayReader:
         self._f.__exit__(*exc)
 
 
-def _dequant_w6a8(handle: Any, key: str) -> Tuple[torch.Tensor, float]:
+def _dequant_w6a8(handle: Any, key: str, device: str = "cpu") -> Tuple[torch.Tensor, float]:
     """Dequantize a recognized W6A8 layer via comfy_kitchen's own layout.
     Returns (fp32 canonical weight, per-element quant noise variance)."""
     from comfy_kitchen.tensor import AsymW4A8Int8Layout
@@ -1068,9 +1078,9 @@ def _dequant_w6a8(handle: Any, key: str) -> Tuple[torch.Tensor, float]:
         raise ValueError(
             f"layer {key!r} has W6A8-shaped companions but comfy_quant format "
             f"{md.get('format')!r} — unsupported, refusing to guess")
-    w = handle.get_tensor(key)
-    rel = handle.get_tensor(rel_k).to(torch.float32)
-    chan = handle.get_tensor(chan_k).to(torch.float32)
+    w = handle.get_tensor(key).to(device)
+    rel = handle.get_tensor(rel_k).to(device=device, dtype=torch.float32)
+    chan = handle.get_tensor(chan_k).to(device=device, dtype=torch.float32)
     out_dim, packed = w.shape
     in_dim = packed * 4 // 3
     params = AsymW4A8Int8Layout.Params(
@@ -1096,6 +1106,7 @@ def _run_h3_graviton(
     overlay_manifest: Optional[Dict[str, Any]] = None,
     overlay_key_map: Optional[Dict[str, str]] = None,
     preserve_structural: bool = True,
+    device_options: Optional[Dict[str, Any]] = None,
 ) -> Iterable[Dict[str, Any]]:
     """
     GRAVITON merge (Geodesic Rank-Adaptive Variance-Isolated Tensor
@@ -1158,6 +1169,7 @@ def _run_h3_graviton(
     if "__spacer" not in meta:
         meta["__spacer"] = " " * 4096
 
+    devices = TensorDevice(device_options)
     svd_counts = 0
     preserved_keys = 0
     exact_family_counts: Dict[str, Dict[str, float]] = {}
@@ -1176,10 +1188,10 @@ def _run_h3_graviton(
     with open(tmp_output_path, "wb") as out_f:
         out_f.write(struct.pack("<Q", header_size))
         out_f.write(header_bytes)
-        with safe_open(a_path, framework="pt", device="cpu") as bf, \
-             _OverlayReader(b_path, overlay_key_map) as of:
+        with TensorReader(a_path) as bf, _OverlayReader(b_path, overlay_key_map) as of:
+            bf.plan(keys)
+            of.plan(key for key in keys if not (preserve_structural and _h3_structural_key(key)))
             for i, key in enumerate(keys):
-                noise_var = 0.0
                 a_w6 = allow_quantized and _w6a8_recognized(key, base_manifest[key], base_keys)
                 b_w6 = (allow_quantized and overlay_manifest is not None
                         and _w6a8_recognized(key, overlay_manifest[key], set(overlay_manifest)))
@@ -1188,25 +1200,38 @@ def _run_h3_graviton(
                     preserved_keys += 1
                     out = bf.get_tensor(key)
                 else:
-                    if a_w6:
-                        a32, var_a = _dequant_w6a8(bf, key)
-                        noise_var += var_a
-                    else:
-                        a32 = bf.get_tensor(key).to(torch.float32)
-                    if b_w6:
-                        b32, var_b = _dequant_w6a8(of, key)
-                        noise_var += var_b
-                    else:
-                        b32 = of.get_tensor(key).to(torch.float32)
+                    shape = tuple(manifest_out[key].shape)
+                    eligible = len(shape) == 2 and _is_svd_eligible(key, shape)
+                    fam = _classify_h3_family(key)
+                    out_dtype = {"F16": torch.float16, "BF16": torch.bfloat16,
+                                 "F32": torch.float32}.get(base_manifest[key].dtype, torch.bfloat16)
+
+                    def fuse(device):
+                        noise_var = 0.0
+                        if a_w6:
+                            a32, var_a = _dequant_w6a8(bf, key, device)
+                            noise_var += var_a
+                        else:
+                            a32 = bf.get_tensor(key).to(device).to(torch.float32)
+                        if b_w6:
+                            b32, var_b = _dequant_w6a8(of, key, device)
+                            noise_var += var_b
+                        else:
+                            b32 = of.get_tensor(key).to(device).to(torch.float32)
+                        if eligible:
+                            merged, *stats = _graviton_merge_matrix(
+                                a32, b32, t, rank, polar=(fam != "ada"), noise_var=noise_var)
+                        else:
+                            merged, stats = a32 + t * (b32 - a32), (1.0, 1.0, None)
+                        return merged.to(out_dtype).cpu(), *stats
+
+                    out, cap_frac, gamma, gd_stats = devices.run(fuse, math.prod(shape), 60)
                     if a_w6 or b_w6:
                         d = quant_diag.setdefault("w6a8", {"layers": 0, "sv": 0, "kept_gd": 0,
                                                            "kept_eff": 0, "floor_hits": 0})
                         d["layers"] += 1
 
-                    if a32.ndim == 2 and _is_svd_eligible(key, tuple(a32.shape)):
-                        fam = _classify_h3_family(key)
-                        merged, cap_frac, gamma, gd_stats = _graviton_merge_matrix(
-                            a32, b32, t, rank, polar=(fam != "ada"), noise_var=noise_var)
+                    if eligible:
                         svd_counts += 1
                         rec = scratch.setdefault(fam, {"cap": 0.0, "gam": 0.0, "n": 0})
                         rec["cap"] += cap_frac
@@ -1219,14 +1244,7 @@ def _run_h3_graviton(
                             d["kept_eff"] += gd_stats["kept_eff"]
                             d["floor_hits"] += int(gd_stats["floor_hit"])
                     else:
-                        exact_family_counts[_classify_h3_family(key)] = \
-                            exact_family_counts.get(_classify_h3_family(key), 0) + 1
-                        merged = a32 + t * (b32 - a32)
-
-                    src_dtype = base_manifest[key].dtype
-                    out = merged.to({"F16": torch.float16, "BF16": torch.bfloat16,
-                                     "F32": torch.float32}.get(src_dtype, torch.bfloat16))
-                    del a32, b32, merged
+                        exact_family_counts[fam] = exact_family_counts.get(fam, 0) + 1
                 _write_tensor_bytes(out_f, out)
                 del out
 
@@ -1272,7 +1290,7 @@ def _run_h3_graviton(
         f"h3_graviton complete: {total_keys} tensors "
         f"(graviton-svd={svd_counts}, exact-families={sum(exact_family_counts.values())}), "
         f"rank={rank}, strength={t}, elapsed {_format_duration(elapsed_total)}, "
-        f"output={output_path}{quant_note}\n"
+        f"output={output_path}{quant_note}\n{devices.log()}"
     )
     if quant_diag:
         yield _log("h3_graviton: merged output is FLOAT; run a W6A8 conversion job "
@@ -1847,7 +1865,7 @@ def run_model_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 fl2va_path, ref2va_path, base_manifest,
                 output_path, rank, strength, dry_run, delta_meta,
                 overlay_key_map=overlay_key_map,
-                preserve_structural=preserve_structural,
+                preserve_structural=preserve_structural, device_options=payload,
             )
             sidecar_details = [
                 f"Delta rank: {max(0, rank)}",
@@ -1868,7 +1886,7 @@ def run_model_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 output_path, rank, strength, dry_run, delta_meta,
                 allow_quantized=allow_quantized, overlay_manifest=overlay_manifest,
                 overlay_key_map=overlay_key_map,
-                preserve_structural=preserve_structural,
+                preserve_structural=preserve_structural, device_options=payload,
             )
             sidecar_details = [
                 f"GRAVITON rank: {rank if rank >= 0 else 'auto (Gavish-Donoho)'}",

@@ -9,7 +9,7 @@ from typing import Any, Dict, Iterable, List, Tuple
 import torch
 from safetensors import safe_open
 from core.output_naming import derived_name, recipe_path as recipe_path_for
-from core.safetensors_stream import TensorSpool, destination, read_header
+from core.safetensors_stream import TensorReader, TensorSpool, destination, read_header
 
 from utils.lora_inspector import discover_lora_pairs, discover_diff_patches, read_safetensors_manifest
 from core.metadata_manager import merge_custom_metadata, read_source_metadata, reject_quantized_merge_source
@@ -604,7 +604,8 @@ def run_lora_merge(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
             for path in sorted({op["lora_path"] for op in matched_ops if op["lora_path"] != "__builtin_unchain__"}
                                | {path for path, _ in extra_tensors.values()})
         }
-        with safe_open(base_path, framework="pt", device="cpu") as bf:
+        with TensorReader(base_path) as bf:
+            bf.plan(key for key in bf.keys() if ops_by_target.get(key) and key not in extra_tensors)
             for index, key in enumerate(bf.keys(), 1):
                 if key in extra_tensors:
                     continue
@@ -974,7 +975,7 @@ def _merge_target_cuda(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handl
     original_dtype = base.dtype
     target_shape = tuple(base.shape)
     with torch.no_grad():
-        merged = base.to(device=device, dtype=torch.float32)
+        merged = base.to(device).to(torch.float32)
         for op in ops:
             if op.get("is_builtin_unchain"):
                 # Built-in Krea 2 unchain: multiply positions 8–10 by (1 + scale)
@@ -997,7 +998,7 @@ def _merge_target_cuda(base: torch.Tensor, ops: List[Dict[str, Any]], lora_handl
                     scale *= _adaptive_multiplier(merged, delta)
                 merged = merged + delta * scale
                 del down, up, delta
-        result = merged.to(device="cpu", dtype=original_dtype)
+        result = merged.to(original_dtype).cpu()
         del merged
         return result
 

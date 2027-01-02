@@ -49,6 +49,8 @@ In-App **Update & Restart** (`POST /api/update`): runs `start-linux.sh --setup-o
 - **H3 underscore keys**: Krea-style `lora_unet_blocks_N_attn_{out_proj|qkv_proj}` / `lora_unet_blocks_N_mlp_{fc1|fc2}` map to dotted H3 base keys `blocks.N.attn.X` / `blocks.N.mlp.X` in `_target_candidates`.
 - Built-in Krea 2 unchain: negates `txtfusion.projector.weight` positions 8–10 (shape `(1,12)`).
 - Merge device: CPU/CUDA/auto with VRAM headroom check + fallback to CPU on OOM. Summary logs device distribution.
+- W4A8, W6A8, INT4 ConvRot, GRAVITON, H3 delta and LoRA extraction choose the device per tensor through `core/tensor_device.py` (`merge_device`, `cuda_device`, `vram_headroom_mb` in the payload; default auto). Any GPU `RuntimeError` is retried on the CPU. Move a tensor to the device before converting its dtype: a combined `.to(device, dtype)` converts on the CPU.
+- Stream whole checkpoints with `TensorReader` (`core/safetensors_stream.py`) and announce the order with `plan()`; write payloads with `append_payload` after a `padded_header`, so Btrfs/XFS do not write the data twice.
 - Strict matching = reject when LoRA tensor has no base candidate; dry run = report only, no output write.
 
 ## Python Bridge Commands (go_bridge.py)

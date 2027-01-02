@@ -5,12 +5,12 @@ import re
 from typing import Optional
 
 import torch
-from safetensors import safe_open
 
 from core.layer_config_builder import BAKED_VAE_PATTERNS, PRESERVE_PATTERNS
 from core.metadata_manager import merge_custom_metadata
 from core.output_naming import FORMAT_TAGS, quant_stem
-from core.safetensors_stream import TensorSpool, destination, read_header
+from core.safetensors_stream import TensorReader, TensorSpool, destination, read_header
+from core.tensor_device import TensorDevice
 from utils.arch_detector import verify_architecture_match
 
 W6A8_FORMAT = "w6a8_int8"
@@ -112,6 +112,10 @@ def quantize_weight(tensor: torch.Tensor) -> dict[str, torch.Tensor]:
     return companions
 
 
+def _quantize_on(tensor: torch.Tensor, device: str) -> dict[str, torch.Tensor]:
+    return {suffix: value.cpu() for suffix, value in quantize_weight(tensor.to(device)).items()}
+
+
 _QUANT_KEY = re.compile(
     r"(?:^|\.)(?:comfy_quant|_quantization_metadata|quant_state|qweight|qzeros|"
     r"packed_weight|weight_s_rel|weight_s_channel|weight_codebook|weight_correction|"
@@ -164,7 +168,7 @@ class StagedSafetensorsOutput(TensorSpool):
 
 
 def _recipe(output, source, model_name, architecture, strategy, is_full_checkpoint,
-            preserve_loader_metadata, quantized, preserved):
+            preserve_loader_metadata, quantized, preserved, device):
     return "\n".join([
         "DaSiWa Quantization Recipe", f"Output path: {output}", f"Source path: {source}",
         f"Model name: {model_name}", f"Architecture: {architecture}",
@@ -176,12 +180,13 @@ def _recipe(output, source, model_name, architecture, strategy, is_full_checkpoi
         "Metadata: native per-layer U8 .comfy_quant JSON; merged before atomic publication",
         "Command: comfy-kitchen AsymW4A8Int8Layout.quantize "
         "bits=6 group_size=32 convrot_groupsize=256 symmetric=True codebook=False "
-        "scale_search=True scale_dtype=torch.float8_e4m3fn", ""])
+        f"scale_search=True scale_dtype=torch.float8_e4m3fn {device}", ""])
 
 
 def run_w6a8_conversion(output_dir: str, source_path: str, model_name: str,
                         architecture: str, strategy: str, is_full_checkpoint: bool,
-                        custom_metadata: dict | None = None, preserve_loader_metadata=True):
+                        custom_metadata: dict | None = None, preserve_loader_metadata=True,
+                        device_options: dict | None = None):
     """Stream one source tensor at a time, then publish audited artifact + recipe."""
     request_error = validate_w6a8_request(architecture, strategy)
     if request_error:
@@ -203,7 +208,9 @@ def run_w6a8_conversion(output_dir: str, source_path: str, model_name: str,
         _w6_layout()
         keys = [key for key in header if key != "__metadata__"]
         quantized = preserved = 0
-        with StagedSafetensorsOutput(output) as spool, safe_open(source_path, framework="pt", device="cpu") as source:
+        devices = TensorDevice(device_options)
+        with StagedSafetensorsOutput(output) as spool, TensorReader(source_path) as source:
+            source.plan(key for key in keys if _HEAVY_WEIGHT.fullmatch(key))
             yield f"W6A8: preparing {len(keys)} tensors.\n", "running"
             interval = max(1, len(keys) // 100)
             for index, key in enumerate(keys, 1):
@@ -213,7 +220,7 @@ def run_w6a8_conversion(output_dir: str, source_path: str, model_name: str,
                             and all(spec["shape"]) and spec["shape"][1] % W6A8_CONVROT_GROUP_SIZE == 0)
                 if eligible:
                     tensor = source.get_tensor(key)
-                    companions = quantize_weight(tensor)
+                    companions = devices.run(lambda device: _quantize_on(tensor, device), tensor.numel(), 16)
                     for suffix, companion in companions.items():
                         spool.tensor(key + suffix, companion)
                         del companion
@@ -242,8 +249,8 @@ def run_w6a8_conversion(output_dir: str, source_path: str, model_name: str,
             yield "W6A8: auditing and publishing output + recipe.\n", "running"
             recipe_path = spool.publish(metadata, _recipe(
                 output, source_path, model_name, architecture, strategy, is_full_checkpoint,
-                preserve_loader_metadata, quantized, preserved))
+                preserve_loader_metadata, quantized, preserved, devices.label()))
         yield (f"{arch_msg}\nW6A8: {quantized} quantized / {preserved} preserved / {len(keys)} total tensors.\n"
-               f"Output: {output}\nRecipe: {recipe_path}\n"), "W6A8 complete"
+               f"{devices.log()}Output: {output}\nRecipe: {recipe_path}\n"), "W6A8 complete"
     except Exception as exc:
         yield f"W6A8 failed: {exc}\n", "Aborted: W6A8 failed"

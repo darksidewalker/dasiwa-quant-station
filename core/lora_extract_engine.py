@@ -22,7 +22,8 @@ import torch
 from safetensors import safe_open
 from contextlib import nullcontext
 from core.output_naming import derived_name, recipe_path as recipe_path_for
-from core.safetensors_stream import TensorSpool, destination
+from core.safetensors_stream import TensorReader, TensorSpool, destination
+from core.tensor_device import TensorDevice
 
 from core.h3_curve import recover_gauge, finite
 from utils.arch_detector import verify_architecture_match
@@ -105,16 +106,14 @@ def _adapter_module(key: str) -> str:
 def _svd_factors(delta: torch.Tensor, energy: float, min_rank: int, max_rank: int) -> Tuple[torch.Tensor, torch.Tensor, int, float]:
     if delta.ndim != 2:
         raise ValueError(f"LoRA extraction supports only 2-D tensors, got {list(delta.shape)}")
-    # Dense SVD of LTX-scale deltas (4096x4096, adaln_single 36864x4096)
-    # takes minutes-to-hours on CPU; CUDA is ~100x faster when present.
-    # Falls back to CPU when CUDA is unavailable or the decomposition fails.
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    try:
-        u, singular, vh = torch.linalg.svd(delta.to(device=device, dtype=torch.float32), full_matrices=False)
-    except RuntimeError:
-        if device.type != "cuda":
-            raise
-        u, singular, vh = torch.linalg.svd(delta.to(dtype=torch.float32), full_matrices=False)
+    # Eigenvectors of the smaller Gram matrix instead of a dense SVD (about 15x
+    # faster). Squaring costs the eigenvalues precision, so the energy is measured
+    # on the projected delta itself, which is also the other factor.
+    work = delta.to(torch.float32)
+    tall = work.shape[0] >= work.shape[1]
+    vectors = torch.linalg.eigh(work.T @ work if tall else work @ work.T)[1].flip(1)
+    projected = work @ vectors if tall else work.T @ vectors
+    singular = torch.linalg.vector_norm(projected, dim=0)
     total = singular.square().sum()
     if not torch.isfinite(total) or total <= 0:
         return torch.empty((0, delta.shape[1]), dtype=torch.bfloat16), torch.empty((delta.shape[0], 0), dtype=torch.bfloat16), 0, 1.0
@@ -124,9 +123,12 @@ def _svd_factors(delta: torch.Tensor, energy: float, min_rank: int, max_rank: in
     if max_rank > 0:
         rank = min(rank, max_rank)
     rank = min(rank, singular.numel())
-    root = singular[:rank].sqrt()
-    down = (root[:, None] * vh[:rank]).to(device="cpu", dtype=torch.bfloat16).contiguous()
-    up = (u[:, :rank] * root[None, :]).to(device="cpu", dtype=torch.bfloat16).contiguous()
+    root = singular[:rank].sqrt().clamp_min(1e-20)
+    near = vectors[:, :rank] * root
+    far = projected[:, :rank] / root
+    down, up = (near.T, far) if tall else (far.T, near)
+    down = down.to(torch.bfloat16).contiguous()
+    up = up.to(torch.bfloat16).contiguous()
     actual = float(retained[rank - 1].item())
     return down, up, rank, actual
 
@@ -251,8 +253,12 @@ def run_lora_extract(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     with (nullcontext(None) if dry_run else TensorSpool(output_path)) as output:
         summary = {"pairs": 0, "adaln": 0, "unchanged": 0, "unsupported": 0, "filtered": 0}
         ranks: List[int] = []
-        with safe_open(base_path, framework="pt", device="cpu") as base_handle, safe_open(merged_path, framework="pt", device="cpu") as merged_handle:
-            keys = list(base_handle.keys())
+        devices = TensorDevice(payload)
+        with TensorReader(base_path) as base_handle, TensorReader(merged_path) as merged_handle:
+            keys = base_handle.keys()
+            if selected_blocks is None and output_mode != "pruned":
+                base_handle.plan(keys)
+                merged_handle.plan(keys)
             total = len(keys)
             for index, key in enumerate(keys, start=1):
                 if selected_blocks is not None and _block_for_key(key) not in selected_blocks:
@@ -315,12 +321,20 @@ def run_lora_extract(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                 ):
                     summary["unsupported"] += 1
                     continue
-                delta = finite(merged.to(dtype=torch.float32), key) - finite(base.to(dtype=torch.float32), key)
-                if not torch.any(delta):
-                    summary['unchanged'] += 1
-                    continue
+
+                def factor(device):
+                    # Move first, then convert: the other way round converts on the CPU.
+                    delta = (finite(merged.to(device).to(torch.float32), key)
+                             - finite(base.to(device).to(torch.float32), key))
+                    if not torch.any(delta):
+                        return None, None, 0, 1.0, 0.0
+                    down, up, rank, actual = _svd_factors(delta, energy, min_rank, max_rank)
+                    error = (torch.linalg.vector_norm(up.float() @ down.float() - delta)
+                             / torch.linalg.vector_norm(delta).clamp_min(1e-30))
+                    return down.cpu(), up.cpu(), rank, actual, float(error)
+
                 module = _adapter_module(key)
-                down, up, rank, actual = _svd_factors(delta, energy, min_rank, max_rank)
+                down, up, rank, actual, serialized_error = devices.run(factor, base.numel(), 32)
                 if rank == 0:
                     summary['unchanged'] += 1
                     continue
@@ -329,7 +343,6 @@ def run_lora_extract(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
                     output.tensor(f'{module}.lora_B.weight', up)
                     output.tensor(f'{module}.alpha', torch.tensor(float(rank), dtype=torch.float32))
                 summary['pairs'] += 1
-                serialized_error = float(torch.linalg.vector_norm(up.float() @ down.float() - delta) / torch.linalg.vector_norm(delta).clamp_min(1e-30))
                 summary.setdefault('factorization', []).append({'layer': key, 'rank': rank, 'retained_energy': actual, 'serialized_relative_error': serialized_error, 'rank_cap_hit': bool(max_rank and rank == max_rank)})
                 ranks.append(rank)
                 if index % 10 == 0 or index == total:
@@ -338,7 +351,7 @@ def run_lora_extract(payload: Dict[str, Any]) -> Iterable[Dict[str, str]]:
         if summary["pairs"] == 0 and summary["adaln"] == 0 and summary.get('bias', 0) == 0:
             raise ValueError("No changed supported weights or biases found between checkpoints")
         rank_note = f" ranks={min(ranks)}..{max(ranks)}" if ranks else ""
-        yield _event("log", f"Extraction plan: LoRA pairs={summary['pairs']}, AdaLN rebased patches={summary['adaln']}, filtered={summary['filtered']},{rank_note}\n")
+        yield _event("log", f"Extraction plan: LoRA pairs={summary['pairs']}, AdaLN rebased patches={summary['adaln']}, filtered={summary['filtered']},{rank_note}\n{devices.log()}")
         if dry_run:
             yield _event("done", status="dry-run complete")
             return
